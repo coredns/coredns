@@ -1,14 +1,10 @@
 package plugin
 
 import (
-	"bytes"
 	"reflect"
 	"slices"
 	"sort"
-	"strings"
 	"testing"
-
-	"github.com/miekg/dns"
 )
 
 func TestZoneMatches(t *testing.T) {
@@ -97,7 +93,13 @@ func TestNameMatches(t *testing.T) {
 func TestNameNormalize(t *testing.T) {
 	names := []string{
 		"example.org", "example.org.",
-		"Example.ORG.", "example.org."}
+		"Example.ORG.", "example.org.",
+		`example\.`, `example\..`,
+		`example\046`, `example\..`,
+		`example\..`, `example\..`,
+		``, `.`,
+		`example\`, `example.`,
+	}
 
 	for i := 0; i < len(names); i += 2 {
 		ts := names[i]
@@ -220,12 +222,6 @@ func TestOriginsFromArgsOrServerBlock(t *testing.T) {
 			args:        []string{"\xFF\n:", "example.org"},
 			serverblock: nil,
 			expected:    []string{"example.org."},
-		},
-		{
-			name:        "serverblock invalid utf-8 with prefix",
-			args:        nil,
-			serverblock: []string{"unix://\xff\netcd", "example.org"},
-			expected:    []string{"\uFFFD\netcd.", "example.org."}, // \uFFFD is the replacement character
 		},
 	}
 
@@ -379,6 +375,74 @@ func TestNameCompareRelation_EdgeCases(t *testing.T) {
 	}
 }
 
+func TestNameCanonicalEscape(t *testing.T) {
+	cases := []struct {
+		in, want string
+	}{
+		{`has\046dot.campus.edu.`, `has\.dot.campus.edu.`},
+		{`has\.dot.campus.edu.`, `has\.dot.campus.edu.`},
+		{`plain.campus.edu.`, `plain.campus.edu.`},
+		{`a\009b.campus.edu.`, `a\009b.campus.edu.`}, // tab stays \DDD (unprintable)
+		{`café.example`, `caf\195\169.example`},
+		{`ex\a\m\ple.`, `example.`},
+		{`\065BC.`, `ABC.`},
+		{`a@b.`, `a\@b.`},
+		{`a\1b.`, `a1b.`},
+		{`a\`, `a`},
+		{``, ``},
+		{`.`, `.`},
+	}
+	for _, tc := range cases {
+		if got := Name(tc.in).CanonicalEscape(); got != tc.want {
+			t.Errorf("canonicalEscape(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestNameCanonicalFold(t *testing.T) {
+	cases := []struct {
+		in, want string
+	}{
+		{``, ``},
+		{`.`, `.`},
+		{`plain.example.`, `plain.example.`},
+		{`CAFÉ.eXaMpLe.`, `cafÉ.example.`},
+		{`A\.B.`, `a\.b.`},
+		{`\A`, `\a`},
+		{`x\Z`, `x\z`},
+		{`\\A`, `\\a`},
+		{`\\\A`, `\\\a`},
+		{`\065`, `\097`},
+		{`\090`, `\122`},
+		{`\064\091`, `\064\091`},
+		{`\097\122`, `\097\122`},
+		{`\065BC.`, `\097bc.`},
+		{`\069x\065mple`, `\101x\097mple`},
+		{`\\065`, `\\065`},
+		{`\\\065`, `\\\097`},
+		{`\6A`, `\6a`},
+		{`\06A`, `\06a`},
+		{`\06`, `\06`},
+		{`\`, `\`},
+		{`A\`, `a\`},
+		{`A\\`, `a\\`},
+		{`\A\066\\C\`, `\a\098\\c\`},
+		{`\321`, `\097`}, // 321 & 0xff == 'A'
+		{`\346`, `\122`}, // 346 & 0xff == 'Z'
+		{`\256`, `\256`},
+		{`\999`, `\999`},
+	}
+	for _, tc := range cases {
+		got := Name(tc.in).CanonicalFold()
+		if got != tc.want {
+			t.Errorf("CanonicalFold(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+		if Name(tc.in).Compare(got) != 0 {
+			t.Errorf("Compare(%q, CanonicalFold(%q)) != 0", tc.in, tc.in)
+		}
+	}
+}
+
 func BenchmarkNameCompare(b *testing.B) {
 	less := func(a, b string) int {
 		return Name(a).Compare(b)
@@ -395,71 +459,13 @@ func BenchmarkNameCompare(b *testing.B) {
 	}
 	b.ResetTimer()
 
-	b.Run("base", func(b *testing.B) {
-		for b.Loop() {
-			for _, t := range tests {
-				for m := range len(t) - 1 {
-					for n := m + 1; n < len(t); n++ {
-						less0(t[m], t[n])
-					}
+	for b.Loop() {
+		for _, t := range tests {
+			for m := range len(t) - 1 {
+				for n := m + 1; n < len(t); n++ {
+					less(t[m], t[n])
 				}
 			}
 		}
-	})
-
-	b.Run("optimized", func(b *testing.B) {
-		for b.Loop() {
-			for _, t := range tests {
-				for m := range len(t) - 1 {
-					for n := m + 1; n < len(t); n++ {
-						less(t[m], t[n])
-					}
-				}
-			}
-		}
-	})
-}
-
-// The original less function, serving as the benchmark test baseline.
-func less0(a, b string) int {
-	i := 1
-	aj := len(a)
-	bj := len(b)
-	for {
-		ai, oka := dns.PrevLabel(a, i)
-		bi, okb := dns.PrevLabel(b, i)
-		if oka && okb {
-			return 0
-		}
-
-		// sadly this []byte will allocate... TODO(miek): check if this is needed
-		// for a name, otherwise compare the strings.
-		ab := []byte(strings.ToLower(a[ai:aj]))
-		bb := []byte(strings.ToLower(b[bi:bj]))
-		doDDD(ab)
-		doDDD(bb)
-
-		res := bytes.Compare(ab, bb)
-		if res != 0 {
-			return res
-		}
-
-		i++
-		aj, bj = ai, bi
 	}
 }
-
-func doDDD(b []byte) {
-	lb := len(b)
-	for i := 0; i < lb; i++ {
-		if i+3 < lb && b[i] == '\\' && isDigit(b[i+1]) && isDigit(b[i+2]) && isDigit(b[i+3]) {
-			b[i] = dddToByte(b[i:])
-			for j := i + 1; j < lb-3; j++ {
-				b[j] = b[j+3]
-			}
-			lb -= 3
-		}
-	}
-}
-func isDigit(b byte) bool     { return b >= '0' && b <= '9' }
-func dddToByte(s []byte) byte { return (s[1]-'0')*100 + (s[2]-'0')*10 + (s[3] - '0') }

@@ -43,15 +43,21 @@ func (z Zones) Contains(qname string) bool {
 	})
 }
 
-// Normalize fully qualifies all zones in z. The zones in Z must be domain names, without
-// a port or protocol prefix.
+// Normalize applies [Name.Normalize] to every zone.
 func (z Zones) Normalize() {
 	for i := range z {
 		z[i] = Name(z[i]).Normalize()
 	}
 }
 
-// Name represents a domain name.
+// Name represents a domain name in presentation form.
+//
+// When [dns.Server] decodes domain names from wire data to presentation form
+// it decides whether a character is rendered verbatim or escaped (\DDD or \c).
+// User or external services are not aware of this. Even though there is no
+// difference in wire form, CoreDNS plugins match using presentation form.
+// Name offers convenience methods to compare and normalize arbitrary domain
+// names. Use sparingly.
 type Name string
 
 // Matches checks to see if other is a subdomain (or the same domain) of n.
@@ -61,10 +67,63 @@ func (n Name) Matches(child string) bool {
 	return cmp == 0 || cmp < 0 && nested
 }
 
-// Normalize lowercases and makes n fully qualified.
+// Normalize is equivalent to [dns.Fqdn] followed by [Name.CanonicalEscape] and [Name.CanonicalFold].
 //
-// Bytes outside a-zA-Z range with distinct upper and lower cases MUST be in \DDD form.
-func (n Name) Normalize() string { return strings.ToLower(dns.Fqdn(string(n))) }
+// Normalized names can be compared directly by value.
+func (n Name) Normalize() string {
+	// ToLower is safe to use after CanonicalEscape.
+	return strings.ToLower(canonicalEscape(string(n), true))
+}
+
+// CanonicalEscape brings escape sequences to match presentation form as decoded from wire.
+// It does not validate n, use [dns.IsDomainName] for untrusted input.
+//
+//	Name(`café`).CanonicalEscape() == `caf\195\169`
+//	Name(`ex\a\m\ple`).CanonicalEscape() == `example`
+//	Name(`\065BC`).CanonicalEscape() == `ABC`
+func (n Name) CanonicalEscape() string {
+	return canonicalEscape(string(n), false)
+}
+
+// CanonicalFold folds A-Z to a-z. Escaped form is covered and preserved.
+//
+//	Name(`CAFÉ.eXaMpLe`).CanonicalFold() == `cafÉ.example`
+//	Name(`\069x\065mple`).CanonicalFold() == `\101x\097mple`
+func (n Name) CanonicalFold() string {
+	var (
+		s    = string(n)
+		last = len(s) - 1
+		b    strings.Builder
+		c    byte
+		i    int
+		off  int
+	)
+	for j := 0; j <= last; j = off {
+		c, off = s[j], j+1
+		if c == '\\' && off <= last {
+			c, off = nextEscapedByte(s, off, last)
+		}
+		if c-'A' >= 26 {
+			continue
+		}
+		if b.Cap() == 0 {
+			b.Grow(len(s))
+		}
+		if off-j > 2 { // \DDD
+			b.WriteString(s[i:j])
+			b.WriteString(canonicalDDDFold[c-'A'])
+		} else { // c or \c
+			b.WriteString(s[i : off-1])
+			b.WriteByte(c | 0x20)
+		}
+		i = off
+	}
+	if b.Cap() == 0 { // no changes
+		return s
+	}
+	b.WriteString(s[i:])
+	return b.String()
+}
 
 // Compare compares domain names regardless of normalization.
 //
@@ -80,6 +139,12 @@ func (n Name) Normalize() string { return strings.ToLower(dns.Fqdn(string(n))) }
 func (n Name) Compare(name string) int {
 	cmp, _, _ := n.CompareRelation(name)
 	return cmp
+}
+
+// Equal checks whether names are equal regardless of normalization.
+func (n Name) Equal(name string) bool {
+	cmp, _, _ := n.CompareRelation(name)
+	return cmp == 0
 }
 
 // CompareRelation is like [Name.Compare] but also reports how names relate:
@@ -117,13 +182,17 @@ func (n Name) CompareRelation(name string) (cmp int, nested bool, ni int) {
 			if ac == '\\' {
 				ac, aoff = nextEscapedByte(a, aoff, alast)
 			}
-			ac = foldCase(ac)
+			if ac-'A' < 26 {
+				ac |= 0x20
+			}
 
 			bc, boff = b[boff], boff+1
 			if bc == '\\' {
 				bc, boff = nextEscapedByte(b, boff, blast)
 			}
-			bc = foldCase(bc)
+			if bc-'A' < 26 {
+				bc |= 0x20
+			}
 
 			if ac != bc {
 				return int(ac) - int(bc), false, ni
@@ -285,7 +354,38 @@ func OriginsFromArgsOrServerBlock(args, serverblock []string) []string {
 	return s
 }
 
-// stripTrailingBackslash removes hanging backslash that escapes nothing.
+var (
+	canonicalEscapes [256]string   // presentation form miekg/dns gives each wire byte
+	canonicalDDDFold = [26]string{ // e.g. "\067" -> canonicalDDDFold[67 - 65] -> "\099"
+		`\097`, `\098`, `\099`, `\100`, `\101`, `\102`, `\103`, `\104`, `\105`, `\106`, `\107`, `\108`, `\109`,
+		`\110`, `\111`, `\112`, `\113`, `\114`, `\115`, `\116`, `\117`, `\118`, `\119`, `\120`, `\121`, `\122`,
+	}
+)
+
+func init() {
+	for b := range canonicalEscapes {
+		s, _, _ := dns.UnpackDomainName([]byte{1, byte(b), 0}, 0)
+		canonicalEscapes[b] = s[:len(s)-1]
+	}
+}
+
+// nextCanonicalByte returns canonical form of each byte in string.
+func nextCanonicalByte(s string, off, last int) (string, int) {
+	c := s[off]
+	off++
+	switch c {
+	case '.':
+		return ".", off
+	case '\\':
+		c, off = nextEscapedByte(s, off, last)
+		fallthrough
+	default:
+		return canonicalEscapes[c], off
+	}
+}
+
+// stripTrailingBackslash removes hanging backslash that escapes nothing and returns index of the last character.
+// Returns -1 if s is empty.
 func stripTrailingBackslash(s string) (last int) {
 	last = len(s) - 1
 	for last >= 0 && s[last] == '\\' {
@@ -316,7 +416,7 @@ func prevDot(s string, last int) (dot, first int) {
 	return last, last + 1
 }
 
-// nextByte implements \DDD-aware and escape-aware advancement.
+// nextEscapedByte implements \DDD-aware and escape-aware advancement.
 func nextEscapedByte(s string, off, last int) (byte, int) {
 	if off+2 <= last {
 		d0, d1, d2 := s[off]-'0', s[off+1]-'0', s[off+2]-'0'
@@ -327,9 +427,37 @@ func nextEscapedByte(s string, off, last int) (byte, int) {
 	return s[off], off + 1
 }
 
-func foldCase(c byte) byte {
-	if c-'A' < 26 {
-		c |= 0x20
+// canonicalEscape ensures all escapes follow miekg/dns's presentation form
+// and, optionally, FQDNness.
+func canonicalEscape(n string, fqdn bool) string {
+	var (
+		last = stripTrailingBackslash(n)
+		b    strings.Builder // allocated only if there are substitutions
+		cb   string
+		i    int
+		off  int
+	)
+	for j := 0; j <= last; j = off {
+		cb, off = nextCanonicalByte(n, j, last)
+		if cb == n[j:off] {
+			continue // matches canonical form
+		}
+		if b.Cap() == 0 {
+			b.Grow(len(n) + 1)
+		}
+		b.WriteString(n[i:j])
+		b.WriteString(cb)
+		i = off
 	}
-	return c
+
+	dot := ""
+	if fqdn && cb != "." { // cb is the last canonical token
+		dot = "."
+	}
+	if b.Cap() == 0 {
+		return n[:last+1] + dot
+	}
+	b.WriteString(n[i : last+1])
+	b.WriteString(dot)
+	return b.String()
 }
