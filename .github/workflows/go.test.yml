@@ -8,6 +8,59 @@ permissions:
   contents: read
 
 jobs:
+  test-capabilities:
+    name: Test Linux capabilities (cgo=${{ matrix.cgo }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        cgo: ['0', '1']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: .go-version
+      - name: Build capability tests
+        env:
+          CGO_ENABLED: ${{ matrix.cgo }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/capabilities"
+          go build -o "$RUNNER_TEMP/capabilities/coredns" .
+          race=()
+          if [ "$CGO_ENABLED" = 1 ]; then race=(-race); fi
+          go test "${race[@]}" -c -o "$RUNNER_TEMP/capabilities/reuseport.test" ./plugin/pkg/reuseport
+      - name: Test permitted capabilities and CoreDNS behavior
+        env:
+          CGO_ENABLED: ${{ matrix.cgo }}
+        run: |
+          findmnt -T /tmp -o TARGET,OPTIONS
+          caps=$(sed -n 's/^RUN setcap \(.*\) \/coredns/\1/p' Dockerfile)
+          sudo unshare --mount --net sh -ec '
+            # File capabilities must be honored regardless of the runner mount options.
+            # Both the mount and network changes are confined to this namespace.
+            mount --make-rprivate /
+            mount -t tmpfs -o mode=1777 tmpfs /tmp
+            install -m 755 "$1/reuseport.test" /tmp/reuseport.test
+            setcap cap_net_bind_service=p /tmp/reuseport.test
+            getcap /tmp/reuseport.test
+            ip link set lo up
+            sysctl -qw net.ipv4.ip_unprivileged_port_start=1024
+            setpriv --reuid=65532 --regid=65532 --clear-groups \
+              --bounding-set=-all,+net_bind_service --inh-caps=-all --ambient-caps=-all \
+              env COREDNS_TEST_BIND_CAPABILITY=1 /tmp/reuseport.test -test.v -test.run TestListenWith
+            python3 "$2" --binary "$1/coredns" --caps "$3" --label "$4"
+          ' sh "$RUNNER_TEMP/capabilities" "$PWD/.github/test-capabilities.py" "$caps" "cgo=$CGO_ENABLED"
+      - name: Test container startup and DNS queries
+        if: matrix.cgo == '0'
+        run: |
+          docker build -f Dockerfile -t coredns-capabilities "$RUNNER_TEMP/capabilities"
+          docker run --rm --cap-drop=ALL coredns-capabilities -version
+          docker run --rm --cap-drop=ALL coredns-capabilities -plugins
+          python3 .github/test-capabilities.py --image coredns-capabilities --label docker
+
   test:
     name: Test
     runs-on: ubuntu-latest
@@ -18,7 +71,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: .go-version
         id: go
@@ -48,7 +101,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: .go-version
         id: go
@@ -69,6 +122,9 @@ jobs:
       - name: Test manual-registration mode
         run: go test -race -tags=coredns_manual_registration ./core/dnsserver ./coremain
 
+      - name: Test UDP destination views
+        run: go test -race ./test -run '^TestViewServerIP'
+
   test-plugins:
     name: Test Plugins
     strategy:
@@ -82,7 +138,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: .go-version
         id: go
@@ -94,6 +150,55 @@ jobs:
         shell: bash
         run: ( cd plugin; go test -race ./... )
 
+  test-etcd:
+    name: Test etcd support and plugin
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: .go-version
+        id: go
+
+      - name: Start etcd
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y etcd-server etcd-client
+          sudo systemctl start etcd
+          timeout 30s bash -c 'until etcdctl endpoint health; do sleep 1; done'
+
+      - name: Test etcd integration
+        run: |
+          go test -race -count=1 -tags=etcd ./plugin/etcd/...
+          go test -race -count=1 -tags=etcd -run '^TestEtcd' ./test
+
+  test-udp-macos:
+    name: Test UDP macOS
+    runs-on: macos-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: .go-version
+
+      - name: Add a second loopback address
+        run: sudo ifconfig lo0 alias 127.0.0.2
+
+      - name: Test UDP destination addresses
+        run: |
+          go test -race ./core/dnsserver ./plugin/pkg/proxyproto ./request
+          go test -race ./test -run '^TestViewServerIP'
+
   test-e2e:
     name: Test e2e
     runs-on: ubuntu-latest
@@ -104,7 +209,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: .go-version
         id: go
@@ -120,6 +225,9 @@ jobs:
           kea-dhcp-ddns -v
           # Keep the distribution AppArmor profile and use its allowed paths.
           sudo systemctl stop kea-dhcp-ddns-server
+          # The package may restrict /etc/kea to its service user/group. Allow
+          # traversal to the test directory, which remains private with mode 0700.
+          sudo chmod o+x /etc/kea
           sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" /etc/kea/coredns-tests
           sudo install -d -m 0755 -o "$(id -u)" -g "$(id -g)" /run/kea
           sudo install -m 0600 -o "$(id -u)" -g "$(id -g)" /dev/null /run/kea/logger_lockfile
