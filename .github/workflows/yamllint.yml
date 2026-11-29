@@ -1,7 +1,8 @@
 name: 'Yamllint GitHub Actions'
 on:
   - pull_request
-permissions: read-all
+permissions:
+  contents: read
 jobs:
   yamllint:
     name: 'Yamllint'
@@ -12,7 +13,7 @@ jobs:
         with:
           persist-credentials: false
       - name: 'Setup uv'
-        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7  # v10.2.0
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
       - name: 'Yamllint'
         run: |
           uvx --from 'yamllint==1.38.0' yamllint .
