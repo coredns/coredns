@@ -214,6 +214,73 @@ func TestRequestSizeAndDoDoesNotEchoEDNSOptions(t *testing.T) {
 	}
 }
 
+func TestRequestSizeAndDoClearsEDNS0ZFlags(t *testing.T) {
+	tests := []struct {
+		name        string
+		reqFlags    uint32
+		responseOPT bool
+		respFlags   uint32
+		wantDO      bool
+	}{
+		{
+			name:     "request OPT with all Z bits and DO unset",
+			reqFlags: 0x7fff,
+			wantDO:   false,
+		},
+		{
+			name:     "request OPT with upper Z bits 0x1000|0x2000 and DO set",
+			reqFlags: 0x8000 | 0x3000,
+			wantDO:   true,
+		},
+		{
+			name:        "existing response OPT with all Z bits and DO from request",
+			reqFlags:    0x8000 | 0x2000,
+			responseOPT: true,
+			respFlags:   0x7fff,
+			wantDO:      true,
+		},
+		{
+			name:        "existing response OPT with upper Z bits and DO unset",
+			reqFlags:    0x4000 | 0x0100,
+			responseOPT: true,
+			respFlags:   0x4000 | 0x1000,
+			wantDO:      false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testRequest()
+			reqOPT := st.Req.IsEdns0()
+			reqOPT.Hdr.Ttl = tc.reqFlags
+
+			resp := new(dns.Msg)
+			if tc.responseOPT {
+				ropt := new(dns.OPT)
+				ropt.Hdr.Name = "."
+				ropt.Hdr.Rrtype = dns.TypeOPT
+				ropt.SetUDPSize(1232)
+				ropt.Hdr.Ttl = tc.respFlags
+				resp.Extra = append(resp.Extra, ropt)
+			}
+
+			if !st.SizeAndDo(resp) {
+				t.Fatal("Expected SizeAndDo to return true")
+			}
+			gotOPT := resp.IsEdns0()
+			if gotOPT == nil {
+				t.Fatal("Expected response to contain an OPT record")
+			}
+			if gotZ := gotOPT.Hdr.Ttl & 0x7fff; gotZ != 0 {
+				t.Errorf("Expected all EDNS0 Z flag bits (0x7fff) to be cleared, got 0x%04x (ttl=0x%08x)", gotZ, gotOPT.Hdr.Ttl)
+			}
+			if gotOPT.Do() != tc.wantDO {
+				t.Errorf("OPT.Do() = %v, want %v", gotOPT.Do(), tc.wantDO)
+			}
+		})
+	}
+}
+
 // TestRequestNewWithQuestion tests the NewWithQuestion method
 func TestRequestNewWithQuestion(t *testing.T) {
 	st := testRequest()
