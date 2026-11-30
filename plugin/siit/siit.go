@@ -45,6 +45,10 @@ type SIIT struct {
 // client). Unexported so it can't collide with keys set by other packages.
 type synthesisCtxKey struct{}
 
+// servingAAAACtxKey marks a context as belonging to an AAAA query on which
+// exclude_aaaa is being applied.
+type servingAAAACtxKey struct{}
+
 // markSynthesisLookup flags ctx as carrying a nested lookup issued by SIIT's
 // own synthesis logic. The flag propagates through every
 // plugin.Handler.ServeDNS(ctx, ...) call in the chain, including through
@@ -77,6 +81,13 @@ func (d *SIIT) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (
 
 	// Optionally hide SIIT-mapped addresses from AAAA answers.
 	if d.ExcludeAAAA && d.requestIsAAAA(&request.Request{W: w, Req: r}) {
+		// A lookup nested in an AAAA query we are already serving (e.g. file
+		// following a CNAME into another zone) is passed through: the
+		// exclusion is applied once, on the flattened answer of the outermost
+		// query. Otherwise what a cache below us stores would depend on it.
+		if ctx.Value(servingAAAACtxKey{}) != nil {
+			return plugin.NextOrFailure(d.Name(), d.Next, ctx, w, r)
+		}
 		return d.serveExcludeAAAA(ctx, w, r)
 	}
 
@@ -125,9 +136,12 @@ func (d *SIIT) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (
 // left the client sees a NODATA response (NOERROR, no answer), which is how
 // an absent AAAA RRset is normally signalled.
 func (d *SIIT) serveExcludeAAAA(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
-	// The collector is shared with nested lookups (CNAME chasing into another
-	// zone) and with dns64, so that all of them agree on the final answer.
+	// The collector is shared with dns64, so that both agree on the final
+	// answer. Nested lookups (CNAME chasing into another zone) are passed
+	// through, see ServeDNS.
 	ctx, ex := dns64.WithExcluded(ctx)
+	ex.SetExcluding()
+	ctx = context.WithValue(ctx, servingAAAACtxKey{}, true)
 
 	nw := nonwriter.New(w)
 	rc, err := plugin.NextOrFailure(d.Name(), d.Next, ctx, nw, r)
@@ -135,7 +149,7 @@ func (d *SIIT) serveExcludeAAAA(ctx context.Context, w dns.ResponseWriter, r *dn
 		return rc, err
 	}
 
-	out, removed := d.excludeMappedAAAA(nw.Msg, ex)
+	out, removed := d.excludeMappedAAAA(nw.Msg)
 	if len(removed) > 0 {
 		excludedAAAACount.WithLabelValues(metrics.WithServer(ctx)).Add(float64(len(removed)))
 		for _, ip := range removed {
@@ -245,21 +259,18 @@ func terminalName(name string, answer []dns.RR) string {
 
 // excludeMappedAAAA returns resp without the AAAA records whose address is
 // part of the SIIT mapping, together with the addresses removed. When nothing
-// is removed, resp itself is returned. resp is never modified. AAAA addresses
-// that dns64 synthesized (ex) are kept.
+// is removed, resp itself is returned. resp is never modified.
 //
 // RRSIGs covering the AAAA RRset of an owner name that was modified are dropped
 // too: they can no longer validate, and keeping them would only confuse
 // validating resolvers. The AD bit is cleared for the same reason.
-func (d *SIIT) excludeMappedAAAA(resp *dns.Msg, ex *dns64.Excluded) (*dns.Msg, []net.IP) {
+func (d *SIIT) excludeMappedAAAA(resp *dns.Msg) (*dns.Msg, []net.IP) {
 	var removed []net.IP
 	var touched map[string]struct{}
 	kept := make([]dns.RR, 0, len(resp.Answer))
 
 	for _, rr := range resp.Answer {
-		// An address dns64 synthesized for this query (for instance behind an
-		// alias, in a nested lookup) is not a mapped record of the zone.
-		if aaaa, ok := rr.(*dns.AAAA); ok && !ex.IsSynthesized(aaaa.AAAA) {
+		if aaaa, ok := rr.(*dns.AAAA); ok {
 			if _, mapped := to4(d.Eam4, d.IPv6Prefix, aaaa.AAAA); mapped {
 				if touched == nil {
 					touched = make(map[string]struct{})

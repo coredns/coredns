@@ -8,6 +8,7 @@ import (
 
 	"github.com/coredns/caddy"
 	"github.com/coredns/coredns/plugin"
+	"github.com/coredns/coredns/plugin/cache"
 	"github.com/coredns/coredns/plugin/dns64"
 	"github.com/coredns/coredns/plugin/pkg/dnstest"
 	"github.com/coredns/coredns/plugin/test"
@@ -145,7 +146,7 @@ func TestExcludeAAAADoesNotMutateInput(t *testing.T) {
 	reply.AuthenticatedData = true
 	d := newExcludeSIIT(reply, true)
 
-	out, removed := d.excludeMappedAAAA(reply, nil)
+	out, removed := d.excludeMappedAAAA(reply)
 	if len(removed) != 1 || len(out.Answer) != 1 {
 		t.Fatalf("expected 1 record removed and 1 left, got removed=%d left=%d", len(removed), len(out.Answer))
 	}
@@ -670,17 +671,30 @@ func bAuthority(m *dns.Msg) []dns.RR {
 
 func twoZoneChain(t *testing.T, withDNS64, exclude bool) plugin.Handler {
 	t.Helper()
+	return twoZoneChainCache(t, withDNS64, exclude, false)
+}
+
+// twoZoneChainCache builds dns64 -> siit -> [cache] -> backend, the order of
+// plugin.cfg.
+func twoZoneChainCache(t *testing.T, withDNS64, exclude, withCache bool) plugin.Handler {
+	t.Helper()
 	_, prefix, _ := net.ParseCIDR("64:ff9b::/96")
 	calls := 0
 	b := &twoZoneBackend{}
-	s := &SIIT{IPv6Prefix: prefix, ExcludeAAAA: exclude, Next: b}
+	var next plugin.Handler = b
+	if withCache {
+		c := cache.New()
+		c.Next = b
+		next = c
+	}
+	s := &SIIT{IPv6Prefix: prefix, ExcludeAAAA: exclude, Next: next}
 	var top plugin.Handler = s
 	if withDNS64 {
 		d := &dns64.DNS64{Prefix: prefix, Next: s}
 		top = d
-		d.Upstream = reentrantUpstream{t: t, top: top, calls: &calls, maxOK: 30}
+		d.Upstream = reentrantUpstream{t: t, top: top, calls: &calls, maxOK: 60}
 	}
-	up := reentrantUpstream{t: t, top: top, calls: &calls, maxOK: 30}
+	up := reentrantUpstream{t: t, top: top, calls: &calls, maxOK: 60}
 	s.Upstream, b.up = up, up
 	return top
 }
@@ -742,5 +756,45 @@ func TestExcludeAAAATwoZoneAliasSIITOnly(t *testing.T) {
 	}
 	if soa := soaOf(t, rec.Msg); soa.Hdr.Name != "b.test." || soa.Hdr.Ttl != 60 {
 		t.Errorf("expected the b.test. SOA with TTL 60, got %s TTL %d", soa.Hdr.Name, soa.Hdr.Ttl)
+	}
+}
+
+// The cache plugin sits below siit and dns64 (plugin.cfg), so it stores what
+// the backend returns for a query, nested lookups included. An alias must get
+// the same answer on a cache hit as on a miss.
+func TestExcludeAAAATwoZoneAliasesWithCache(t *testing.T) {
+	for _, qname := range []string{"alias-dual.a.test.", "alias-only.a.test.", "dual.b.test.", "only.b.test."} {
+		for _, exclude := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s exclude=%v", qname, exclude), func(t *testing.T) {
+				top := twoZoneChainCache(t, true, exclude, true)
+
+				var first *dns.Msg
+				for i := 0; i < 3; i++ { // the first query misses, the next ones hit
+					rec := dnstest.NewRecorder(&test.ResponseWriter6{})
+					if _, err := top.ServeDNS(context.Background(), rec, aaaaQuery(qname)); err != nil {
+						t.Fatal(err)
+					}
+					if first == nil {
+						first = rec.Msg
+						continue
+					}
+					if rec.Msg.Rcode != first.Rcode {
+						t.Fatalf("query %d: rcode %d, first was %d", i+1, rec.Msg.Rcode, first.Rcode)
+					}
+					if fmt.Sprint(aaaaAnswers(rec.Msg)) != fmt.Sprint(aaaaAnswers(first)) {
+						t.Fatalf("query %d: AAAA %v, first was %v", i+1, aaaaAnswers(rec.Msg), aaaaAnswers(first))
+					}
+					if len(rec.Msg.Answer) != len(first.Answer) {
+						t.Fatalf("query %d: answer %v, first was %v", i+1, rec.Msg.Answer, first.Answer)
+					}
+					if hasType(first.Ns, dns.TypeSOA) {
+						a, b := soaOf(t, rec.Msg), soaOf(t, first)
+						if a.Hdr.Name != b.Hdr.Name || a.Hdr.Ttl > b.Hdr.Ttl {
+							t.Fatalf("query %d: authority %v, first was %v", i+1, rec.Msg.Ns, first.Ns)
+						}
+					}
+				}
+			})
+		}
 	}
 }

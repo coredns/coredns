@@ -41,19 +41,24 @@ func IsSynthesisLookup(ctx context.Context) bool {
 
 type excludedCtxKey struct{}
 
+// servingCtxKey marks a context as belonging to a query dns64 is serving.
+type servingCtxKey struct{}
+
 // Excluded is shared, through the context, by every lookup that belongs to one
-// AAAA query, including the nested lookups a plugin such as file issues when it
-// follows a CNAME into another zone. It lets siit and dns64 agree on the final
-// answer:
+// AAAA query. It lets siit and dns64 agree on the final answer:
 //   - siit reports the AAAA addresses it removed, and dns64 never synthesizes
 //     those, not even from a native A record;
-//   - dns64 reports the addresses it synthesized, and siit never removes those,
-//     so a name that only has an A record is still synthesized behind an alias;
 //   - siit supplies the negative authority (the SOA) for an answer that ends up
 //     without AAAA.
+//
+// While siit excludes addresses (Excluding), the lookups nested in a query, such
+// as the ones a plugin like file issues when a CNAME points into another zone,
+// are passed through untouched, so that what a cache below us stores does not
+// depend on this state: the exclusion is applied once, on the flattened answer
+// of the outermost query.
 type Excluded struct {
-	addrs       []net.IP
-	synthesized []net.IP
+	addrs     []net.IP
+	excluding bool
 
 	negFn   func() []dns.RR
 	neg     []dns.RR
@@ -84,8 +89,17 @@ func (e *Excluded) Add(ip net.IP) {
 	}
 }
 
-// IsSynthesized reports whether dns64 synthesized ip for this query.
-func (e *Excluded) IsSynthesized(ip net.IP) bool { return e != nil && containsIP(e.synthesized, ip) }
+// SetExcluding records that siit removes mapped addresses from AAAA answers of
+// this query. It is a no-op on a nil receiver.
+func (e *Excluded) SetExcluding() {
+	if e != nil {
+		e.excluding = true
+	}
+}
+
+// Excluding reports whether siit removes mapped addresses from AAAA answers of
+// this query.
+func (e *Excluded) Excluding() bool { return e != nil && e.excluding }
 
 // SetNegative registers how to build the authority section of a negative
 // (NODATA) answer. It is evaluated lazily, at most once, and the first
@@ -120,8 +134,8 @@ func containsIP(list []net.IP, ip net.IP) bool {
 }
 
 // applyExcluded finishes msg, the synthesized answer, with respect to ex: it
-// removes the AAAA records that were excluded, remembers the ones that remain as
-// synthesized, and, when an exclusion left the answer without any AAAA, replaces
+// removes the AAAA records that were excluded and, when an exclusion left the
+// answer without any AAAA, replaces
 // the authority section by the negative one siit prepared. The authority of the
 // A response (NS of a positive answer, or an SOA with the full TTL) is not
 // right for the negative AAAA answer.
@@ -135,7 +149,6 @@ func applyExcluded(msg *dns.Msg, ex *Excluded) {
 				continue
 			}
 			aaaa++
-			ex.synthesized = append(ex.synthesized, a.AAAA)
 		}
 		kept = append(kept, rr)
 	}
@@ -167,9 +180,17 @@ func (d *DNS64) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) 
 		return plugin.NextOrFailure(d.Name(), d.Next, ctx, w, r)
 	}
 
-	// Plugins below us (siit) report here the AAAA addresses they removed. A
-	// nested lookup (CNAME chasing) shares the collector of the query it serves.
+	// Plugins below us (siit) report here the AAAA addresses they removed.
 	ctx, ex := WithExcluded(ctx)
+
+	// A lookup nested in a query we are already serving (e.g. file following a
+	// CNAME into another zone) is left alone while siit excludes addresses: the
+	// outermost query does the work on the flattened answer, and what a cache
+	// below us stores stays independent of this per-query state.
+	if ctx.Value(servingCtxKey{}) != nil && ex.Excluding() {
+		return plugin.NextOrFailure(d.Name(), d.Next, ctx, w, r)
+	}
+	ctx = context.WithValue(ctx, servingCtxKey{}, true)
 
 	// Pass the request to the next plugin in the chain, but intercept the response.
 	nw := nonwriter.New(w)
