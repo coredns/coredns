@@ -75,6 +75,14 @@ func TestNomad(t *testing.T) {
 			Answer: []dns.RR{test.SRV("example.default.service.nomad.	30	IN	SRV	10 10 23202 example.default.service.nomad.")},
 			Extra:  []dns.RR{test.A("example.default.service.nomad.  30       IN      A       1.2.3.4")},
 		},
+		{
+			// The service exists, so a type the plugin does not serve must
+			// get NODATA, not NXDOMAIN.
+			Qname:  "example.default.service.nomad.",
+			Qtype:  dns.TypeTXT,
+			Rcode:  dns.RcodeSuccess,
+			Answer: []dns.RR{},
+		},
 	}
 
 	ctx := context.Background()
