@@ -17,12 +17,17 @@ proxyproto {
     allow <CIDR...>
     default <use|ignore|reject|skip>
     udp_session_tracking <duration> [max_sessions]
+    tlv_metadata
 }
 ~~~
 
-If `allow` is unspecified, PROXY protocol headers are accepted from all IP addresses.
-The `default` option controls how connections from sources not listed in `allow` are handled.
-If `default` is unspecified, it defaults to `ignore`.
+If `allow` is empty or omitted, every peer follows `default`. Because `default` is `ignore`
+unless explicitly set, a bare `proxyproto` ignores PROXY protocol headers. An explicit
+`default use`, `default reject`, or `default skip` still applies without `allow`. If `allow`
+contains CIDRs, peers in those ranges use PROXY protocol headers and all other peers follow
+`default`. Address-based rules and logs see the immediate peer unless the header is used; this
+also applies to configurations that only enable `udp_session_tracking` or `tlv_metadata`.
+
 The possible values are:
 
 - `use`: accept and use PROXY protocol headers from these sources
@@ -40,24 +45,51 @@ refreshed on each matching packet. The optional `max_sessions` argument caps the
 concurrent sessions in the LRU cache (default: 10240). This option has no effect for TCP
 connections.
 
+The `tlv_metadata` option exposes the PROXY Protocol v2 [TLV](https://www.haproxy.org/download/2.3/doc/proxy-protocol.txt)
+(Type-Length-Value) vector from the header to downstream plugins via the
+[*metadata*](../metadata/README.md) plugin. When set, and the *metadata* plugin is enabled, the
+raw TLV vector is published under the label `proxyproto/tlv` as a hex-encoded string. Consumers
+decode the hex and split it with `proxyproto.SplitTLVs` from
+`github.com/pires/go-proxyproto` to read individual TLVs (e.g. the AWS VPC endpoint ID, SSL
+client CN, or vendor-specific custom TLVs). This option is opt-in: without it, TLVs are not
+captured and no extra per-connection processing occurs. It applies to all transports: `dns://`
+(UDP and TCP), `tls://` (DoT), `https://` (DoH), `grpc://`, `quic://` (DoQ), and `https3://`
+(DoH3).
+
+For the QUIC-based transports (`quic://` and `https3://`), the PPv2 header arrives as a
+standalone first datagram ahead of the QUIC handshake, so TLV capture additionally requires
+`udp_session_tracking` to be enabled; the cached session links the subsequent headerless QUIC
+datagrams to the header's source and TLVs.
+
+## Metadata
+
+When the `tlv_metadata` option and the *metadata* plugin are both enabled, the following metadata
+label is made available:
+
+- `proxyproto/tlv`: the raw PPv2 TLV vector, hex-encoded. Only set when the request's connection
+  carried a PPv2 header with at least one TLV.
+
 ## Examples
 
-In this configuration, we allow PROXY protocol connections from all IP addresses:
-
-~~~ corefile
-. {
-    proxyproto
-    forward . /etc/resolv.conf
-}
-~~~
-
-In this configuration, we only allow PROXY protocol connections from the specified CIDR ranges
-and ignore proxy protocol headers from other sources:
+A bare `proxyproto` now ignores PROXY protocol headers. To migrate a listener behind a trusted
+load balancer, add the load balancer's CIDR:
 
 ~~~ corefile
 . {
     proxyproto {
-        allow 192.168.1.1/32 192.168.0.1/32
+        allow 192.168.1.0/24
+    }
+    forward . /etc/resolv.conf
+}
+~~~
+
+A listener reachable exclusively by trusted proxies can preserve the old behavior by using
+`default use`:
+
+~~~ corefile
+. {
+    proxyproto {
+        default use
     }
     forward . /etc/resolv.conf
 }
@@ -99,5 +131,20 @@ In this configuration, the session cap is raised to 20480:
         udp_session_tracking 28s 20000
     }
     forward . /etc/resolv.conf
+}
+~~~
+
+In this configuration, PPv2 TLVs are exposed to downstream plugins as metadata. The *metadata*
+plugin must also be enabled. Here the *log* plugin records the raw TLV vector:
+
+~~~ corefile
+. {
+    metadata
+    proxyproto {
+        allow 192.168.1.1/32
+        tlv_metadata
+    }
+    forward . /etc/resolv.conf
+    log . "{remote} {/proxyproto/tlv}"
 }
 ~~~

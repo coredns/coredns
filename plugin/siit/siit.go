@@ -1,7 +1,7 @@
 // Package siit implements a plugin that performs AAAA to A translation.
 //
-// See: RFC 6052 (https://tools.ietf.org/html/rfc6052)
-// See: RFC 7757 (https://tools.ietf.org/html/rfc7757)
+// See: RFC 6052 (https://www.rfc-editor.org/info/rfc6052/)
+// See: RFC 7757 (https://www.rfc-editor.org/info/rfc7757/)
 package siit
 
 import (
@@ -94,7 +94,7 @@ func (d *SIIT) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (
 	}
 
 	if synthesized {
-		RequestsTranslatedCount.WithLabelValues(metrics.WithServer(ctx)).Inc()
+		requestsTranslatedCount.WithLabelValues(metrics.WithServer(ctx)).Inc()
 	}
 	w.WriteMsg(msg)
 	return msg.Rcode, nil
@@ -224,7 +224,7 @@ func (d *SIIT) Synthesize(origReq, origResponse, resp *dns.Msg) (*dns.Msg, bool)
 
 	// 5.1.7: The TTL is the minimum of the A RR and the SOA RR. If SOA is
 	// unknown, then the TTL is the minimum of A TTL and 600
-	SOATtl := uint32(600) // Default NS record TTL
+	SOATtl := uint32(600) // Default SOA record TTL
 	for _, ns := range origResponse.Ns {
 		if ns.Header().Rrtype == dns.TypeSOA {
 			SOATtl = ns.Header().Ttl

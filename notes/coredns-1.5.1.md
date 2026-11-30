@@ -18,7 +18,7 @@ PR](https://github.com/coredns/coredns/pull/2793) otherwise we'll remove it in t
 
 # Plugins
 
-* A new plugin [*any*](/plugins/any) that block ANY queries according to [RFC 8482](https://tools.ietf.org/html/rfc8482) was added.
+* A new plugin [*any*](/plugins/any) that block ANY queries according to [RFC 8482](https://www.rfc-editor.org/info/rfc8482/) was added.
 * Failed reload fixes for: [*ready*](/plugins/ready), [*health*](/plugins/health) and
   [*prometheus*](/plugins/metrics) - when CoreDNS reloads and the Corefile is invalid these plugins
   now keep on working. The [*reload*](/plugin/reload) also gained a metric that export failed
@@ -60,7 +60,7 @@ Yong Tang.
 * core: Add server instance to the context in ServerTLS and ServerHTTPS (https://github.com/coredns/coredns/pull/2840)
 * plugin: Add any plugin (https://github.com/coredns/coredns/pull/2801)
 * plugin/cache: cache failures (https://github.com/coredns/coredns/pull/2720)
-* plugin/cache: remove item.Autoritative (https://github.com/coredns/coredns/pull/2885)
+* plugin/cache: remove item.Authoritative (https://github.com/coredns/coredns/pull/2885)
 * plugin/chaos: randomize author list (https://github.com/coredns/coredns/pull/2794)
 * plugin/health: add OnRestartFailed (https://github.com/coredns/coredns/pull/2812)
 * plugin/kubernetes: make ignore empty work with ext svc types (https://github.com/coredns/coredns/pull/2823)

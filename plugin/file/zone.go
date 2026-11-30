@@ -1,6 +1,7 @@
 package file
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -8,10 +9,16 @@ import (
 	"time"
 
 	"github.com/coredns/coredns/plugin/file/tree"
-	"github.com/coredns/coredns/plugin/pkg/upstream"
+	"github.com/coredns/coredns/request"
 
 	"github.com/miekg/dns"
 )
+
+// Upstreamer is used to resolve CNAME or other external targets during the
+// resolution process.
+type Upstreamer interface {
+	Lookup(ctx context.Context, state request.Request, name string, typ uint16) (*dns.Msg, error)
+}
 
 // Zone is a structure that contains all data related to a DNS zone.
 type Zone struct {
@@ -32,7 +39,7 @@ type Zone struct {
 	ReloadByMtime  bool
 	reloadShutdown chan bool
 
-	Upstream *upstream.Upstream // Upstream for looking up external names during the resolution process.
+	Upstream Upstreamer // Upstream for looking up external names during the resolution process.
 }
 
 // Apex contains the apex records of a zone: SOA, NS and their potential signatures.
@@ -81,10 +88,7 @@ func (z *Zone) CopyWithoutApex() *Zone {
 
 // Insert inserts r into z.
 func (z *Zone) Insert(r dns.RR) error {
-	// r.Header().Name = strings.ToLower(r.Header().Name)
-	if r.Header().Rrtype != dns.TypeSRV {
-		r.Header().Name = strings.ToLower(canonicalEscape(r.Header().Name))
-	}
+	r.Header().Name = dns.CanonicalName(canonicalEscape(r.Header().Name))
 
 	switch h := r.Header().Rrtype; h {
 	case dns.TypeNS:
@@ -119,7 +123,7 @@ func (z *Zone) Insert(r dns.RR) error {
 	case dns.TypeMX:
 		r.(*dns.MX).Mx = strings.ToLower(r.(*dns.MX).Mx)
 	case dns.TypeSRV:
-		// r.(*dns.SRV).Target = strings.ToLower(r.(*dns.SRV).Target)
+		r.(*dns.SRV).Target = strings.ToLower(r.(*dns.SRV).Target)
 	case dns.TypeSVCB:
 		r.(*dns.SVCB).Target = strings.ToLower(r.(*dns.SVCB).Target)
 	case dns.TypeHTTPS:
