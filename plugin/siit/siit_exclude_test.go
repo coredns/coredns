@@ -769,7 +769,7 @@ func TestExcludeAAAATwoZoneAliasesWithCache(t *testing.T) {
 				top := twoZoneChainCache(t, true, exclude, true)
 
 				var first *dns.Msg
-				for i := 0; i < 3; i++ { // the first query misses, the next ones hit
+				for i := range 3 { // the first query misses, the next ones hit
 					rec := dnstest.NewRecorder(&test.ResponseWriter6{})
 					if _, err := top.ServeDNS(context.Background(), rec, aaaaQuery(qname)); err != nil {
 						t.Fatal(err)
