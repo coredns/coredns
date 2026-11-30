@@ -41,10 +41,41 @@ func IsSynthesisLookup(ctx context.Context) bool {
 
 type excludedCtxKey struct{}
 
-// Excluded collects AAAA addresses that a plugin further down the chain (siit)
-// removed from the response to an AAAA query. dns64 never synthesizes these
-// addresses, even when it would derive them from a native A record.
-type Excluded struct{ addrs []net.IP }
+// Excluded is shared, through the context, by every lookup that belongs to one
+// AAAA query, including the nested lookups a plugin such as file issues when it
+// follows a CNAME into another zone. It lets siit and dns64 agree on the final
+// answer:
+//   - siit reports the AAAA addresses it removed, and dns64 never synthesizes
+//     those, not even from a native A record;
+//   - dns64 reports the addresses it synthesized, and siit never removes those,
+//     so a name that only has an A record is still synthesized behind an alias;
+//   - siit supplies the negative authority (the SOA) for an answer that ends up
+//     without AAAA.
+type Excluded struct {
+	addrs       []net.IP
+	synthesized []net.IP
+
+	negFn   func() []dns.RR
+	neg     []dns.RR
+	negDone bool
+}
+
+// WithExcluded returns the collector already installed in ctx, or installs a new
+// one. It is how the outermost handler of a query and the nested lookups it
+// triggers end up with the same collector.
+func WithExcluded(ctx context.Context) (context.Context, *Excluded) {
+	if e := ExcludedFromContext(ctx); e != nil {
+		return ctx, e
+	}
+	e := &Excluded{}
+	return context.WithValue(ctx, excludedCtxKey{}, e), e
+}
+
+// ExcludedFromContext returns the collector installed in ctx, or nil.
+func ExcludedFromContext(ctx context.Context) *Excluded {
+	e, _ := ctx.Value(excludedCtxKey{}).(*Excluded)
+	return e
+}
 
 // Add records ip as excluded. It is a no-op on a nil receiver.
 func (e *Excluded) Add(ip net.IP) {
@@ -53,11 +84,34 @@ func (e *Excluded) Add(ip net.IP) {
 	}
 }
 
-func (e *Excluded) contains(ip net.IP) bool {
-	if e == nil {
-		return false
+// IsSynthesized reports whether dns64 synthesized ip for this query.
+func (e *Excluded) IsSynthesized(ip net.IP) bool { return e != nil && containsIP(e.synthesized, ip) }
+
+// SetNegative registers how to build the authority section of a negative
+// (NODATA) answer. It is evaluated lazily, at most once, and the first
+// registration wins, i.e. the one of the innermost lookup that excluded
+// something. It is a no-op on a nil receiver.
+func (e *Excluded) SetNegative(fn func() []dns.RR) {
+	if e != nil && e.negFn == nil && !e.negDone {
+		e.negFn = fn
 	}
-	for _, a := range e.addrs {
+}
+
+// Negative returns the negative authority registered with SetNegative, and
+// whether there is one.
+func (e *Excluded) Negative() ([]dns.RR, bool) {
+	if e == nil {
+		return nil, false
+	}
+	if !e.negDone && e.negFn != nil {
+		e.neg, e.negDone = e.negFn(), true
+		e.negFn = nil
+	}
+	return e.neg, e.negDone
+}
+
+func containsIP(list []net.IP, ip net.IP) bool {
+	for _, a := range list {
 		if a.Equal(ip) {
 			return true
 		}
@@ -65,40 +119,35 @@ func (e *Excluded) contains(ip net.IP) bool {
 	return false
 }
 
-// ExcludedFromContext returns the collector dns64 installed for the AAAA query
-// being served, or nil when dns64 is not handling this query.
-func ExcludedFromContext(ctx context.Context) *Excluded {
-	e, _ := ctx.Value(excludedCtxKey{}).(*Excluded)
-	return e
-}
-
-// dropExcluded removes from msg the synthesized AAAA records that are in ex. If
-// that leaves no AAAA, the response is a negative one and takes its authority
-// section (the SOA) from the response to the original AAAA query, not from the
-// positive A answer, whose NS set would read as a referral.
-func dropExcluded(msg, orig *dns.Msg, ex *Excluded) {
-	if len(ex.addrs) == 0 {
-		return
-	}
+// applyExcluded finishes msg, the synthesized answer, with respect to ex: it
+// removes the AAAA records that were excluded, remembers the ones that remain as
+// synthesized, and, when an exclusion left the answer without any AAAA, replaces
+// the authority section by the negative one siit prepared. The authority of the
+// A response (NS of a positive answer, or an SOA with the full TTL) is not
+// right for the negative AAAA answer.
+func applyExcluded(msg *dns.Msg, ex *Excluded) {
 	kept := msg.Answer[:0]
 	removed, aaaa := 0, 0
 	for _, rr := range msg.Answer {
 		if a, ok := rr.(*dns.AAAA); ok {
-			if ex.contains(a.AAAA) {
+			if containsIP(ex.addrs, a.AAAA) {
 				removed++
 				continue
 			}
 			aaaa++
+			ex.synthesized = append(ex.synthesized, a.AAAA)
 		}
 		kept = append(kept, rr)
 	}
-	if removed == 0 {
-		return
-	}
 	msg.Answer = kept
-	msg.AuthenticatedData = false
-	if aaaa == 0 {
-		msg.Ns = orig.Ns
+	if removed > 0 {
+		msg.AuthenticatedData = false
+	}
+	if aaaa == 0 && len(ex.addrs) > 0 {
+		if neg, ok := ex.Negative(); ok {
+			msg.Ns = neg
+			msg.AuthenticatedData = false
+		}
 	}
 }
 
@@ -118,9 +167,9 @@ func (d *DNS64) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) 
 		return plugin.NextOrFailure(d.Name(), d.Next, ctx, w, r)
 	}
 
-	// Plugins below us (siit) report here the AAAA addresses they removed.
-	ex := &Excluded{}
-	ctx = context.WithValue(ctx, excludedCtxKey{}, ex)
+	// Plugins below us (siit) report here the AAAA addresses they removed. A
+	// nested lookup (CNAME chasing) shares the collector of the query it serves.
+	ctx, ex := WithExcluded(ctx)
 
 	// Pass the request to the next plugin in the chain, but intercept the response.
 	nw := nonwriter.New(w)
@@ -143,7 +192,7 @@ func (d *DNS64) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) 
 		return dns.RcodeServerFailure, err
 	}
 
-	dropExcluded(msg, nw.Msg, ex)
+	applyExcluded(msg, ex)
 
 	requestsTranslatedCount.WithLabelValues(metrics.WithServer(ctx)).Inc()
 	w.WriteMsg(msg)

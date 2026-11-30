@@ -145,7 +145,7 @@ func TestExcludeAAAADoesNotMutateInput(t *testing.T) {
 	reply.AuthenticatedData = true
 	d := newExcludeSIIT(reply, true)
 
-	out, removed := d.excludeMappedAAAA(reply)
+	out, removed := d.excludeMappedAAAA(reply, nil)
 	if len(removed) != 1 || len(out.Answer) != 1 {
 		t.Fatalf("expected 1 record removed and 1 left, got removed=%d left=%d", len(removed), len(out.Answer))
 	}
@@ -363,11 +363,16 @@ func (z zoneBackend) ServeDNS(_ context.Context, w dns.ResponseWriter, r *dns.Ms
 
 func dns64Chain(t *testing.T, dns64Prefix string, backend plugin.Handler) *dns64.DNS64 {
 	t.Helper()
+	return dns64ChainOpts(t, dns64Prefix, backend, false)
+}
+
+func dns64ChainOpts(t *testing.T, dns64Prefix string, backend plugin.Handler, translateAll bool) *dns64.DNS64 {
+	t.Helper()
 	_, siitPrefix, _ := net.ParseCIDR("64:ff9b::/96")
 	_, d64Prefix, _ := net.ParseCIDR(dns64Prefix)
 	calls := 0
 	s := &SIIT{IPv6Prefix: siitPrefix, ExcludeAAAA: true, Next: backend}
-	d := &dns64.DNS64{Prefix: d64Prefix, Next: s}
+	d := &dns64.DNS64{Prefix: d64Prefix, TranslateAll: translateAll, Next: s}
 	up := reentrantUpstream{t: t, top: d, calls: &calls, maxOK: 6}
 	s.Upstream, d.Upstream = up, up
 	return d
@@ -544,4 +549,198 @@ func TestExcludeAAAANegativeSOATTL(t *testing.T) {
 			t.Errorf("the original response must not be altered, TTL is now %d", ttl)
 		}
 	})
+}
+
+func soaOf(t *testing.T, m *dns.Msg) *dns.SOA {
+	t.Helper()
+	if len(m.Ns) != 1 {
+		t.Fatalf("expected only an SOA in authority, got %v", m.Ns)
+	}
+	soa, ok := m.Ns[0].(*dns.SOA)
+	if !ok {
+		t.Fatalf("expected an SOA in authority, got %v", m.Ns)
+	}
+	return soa
+}
+
+// A zone that only publishes the mapped AAAA: dns64's A lookup is NODATA too,
+// and the answer must keep the negative TTL siit prepared, not the SOA of the
+// A response with its full TTL.
+func TestExcludeAAAAWithDNS64OnlyMappedAAAA(t *testing.T) {
+	b := zoneBackend{aaaa: []dns.RR{test.AAAA("example.org. 60 IN AAAA 64:ff9b::192.0.2.42")}}
+	d := dns64Chain(t, "64:ff9b::/96", b)
+
+	rec := dnstest.NewRecorder(&test.ResponseWriter6{})
+	if _, err := d.ServeDNS(context.Background(), rec, aaaaQuery("example.org.")); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Msg.Rcode != dns.RcodeSuccess || len(rec.Msg.Answer) != 0 {
+		t.Fatalf("expected NODATA, got rcode=%d answer=%v", rec.Msg.Rcode, rec.Msg.Answer)
+	}
+	if soa := soaOf(t, rec.Msg); soa.Hdr.Ttl != 60 {
+		t.Errorf("expected negative SOA TTL 60 as without dns64, got %d", soa.Hdr.Ttl)
+	}
+}
+
+// With translate_all the original response can be positive (a native AAAA is
+// left). When dns64 drops its last synthesized AAAA the answer is a NODATA with
+// an SOA, not an NS-only authority section that reads as a delegation.
+func TestExcludeAAAAWithDNS64TranslateAll(t *testing.T) {
+	b := zoneBackend{
+		aaaa: []dns.RR{
+			test.AAAA("example.org. 60 IN AAAA 64:ff9b::192.0.2.42"),
+			test.AAAA("example.org. 60 IN AAAA 2001:db8:ffff::5"),
+		},
+		a: []dns.RR{test.A("example.org. 60 IN A 192.0.2.42")},
+	}
+	d := dns64ChainOpts(t, "64:ff9b::/96", b, true)
+
+	rec := dnstest.NewRecorder(&test.ResponseWriter6{})
+	if _, err := d.ServeDNS(context.Background(), rec, aaaaQuery("example.org.")); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Msg.Rcode != dns.RcodeSuccess || len(rec.Msg.Answer) != 0 {
+		t.Fatalf("expected NOERROR with an empty answer, got rcode=%d answer=%v", rec.Msg.Rcode, rec.Msg.Answer)
+	}
+	if soa := soaOf(t, rec.Msg); soa.Hdr.Ttl != 60 {
+		t.Errorf("expected negative SOA TTL 60, got %d", soa.Hdr.Ttl)
+	}
+}
+
+// twoZoneBackend emulates the file plugin with two zones, where a CNAME in
+// a.test points into b.test: the target is resolved by re-entering the whole
+// server (the upstream), and the response keeps the authority of a.test.
+//
+//	alias-dual.a.test. CNAME dual.b.test.   dual.b.test.: A 192.0.2.42, AAAA 64:ff9b::c000:22a
+//	alias-only.a.test. CNAME only.b.test.   only.b.test.: A 192.0.2.43
+type twoZoneBackend struct{ up UpstreamInt }
+
+const (
+	soaA = "a.test. 3600 IN SOA ns.a.test. hostmaster.a.test. 1 7200 3600 1209600 3600"
+	soaB = "b.test. 3600 IN SOA ns.b.test. hostmaster.b.test. 1 7200 3600 1209600 60"
+)
+
+func (twoZoneBackend) Name() string { return "twozone" }
+func (z twoZoneBackend) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+	q := r.Question[0]
+	m := new(dns.Msg)
+	m.SetReply(r)
+	m.Authoritative = true
+
+	switch q.Name {
+	case "alias-dual.a.test.", "alias-only.a.test.":
+		target := "dual.b.test."
+		if q.Name == "alias-only.a.test." {
+			target = "only.b.test."
+		}
+		resp, err := z.up.Lookup(ctx, request.Request{W: w, Req: r}, target, q.Qtype)
+		if err != nil {
+			return dns.RcodeServerFailure, err
+		}
+		m.Answer = append([]dns.RR{test.CNAME(q.Name + " 60 IN CNAME " + target)}, resp.Answer...)
+		if len(resp.Answer) > 0 {
+			m.Ns = []dns.RR{test.NS("a.test. 3600 IN NS ns.a.test.")}
+		} else {
+			m.Ns = []dns.RR{test.SOA(soaA)} // file: authority of the zone holding the alias
+		}
+	case "dual.b.test.":
+		switch q.Qtype {
+		case dns.TypeA:
+			m.Answer = []dns.RR{test.A("dual.b.test. 60 IN A 192.0.2.42")}
+		case dns.TypeAAAA:
+			m.Answer = []dns.RR{test.AAAA("dual.b.test. 60 IN AAAA 64:ff9b::192.0.2.42")}
+		}
+		m.Ns = bAuthority(m)
+	case "only.b.test.":
+		if q.Qtype == dns.TypeA {
+			m.Answer = []dns.RR{test.A("only.b.test. 60 IN A 192.0.2.43")}
+		}
+		m.Ns = bAuthority(m)
+	}
+	w.WriteMsg(m)
+	return dns.RcodeSuccess, nil
+}
+
+func bAuthority(m *dns.Msg) []dns.RR {
+	if len(m.Answer) > 0 {
+		return []dns.RR{test.NS("b.test. 3600 IN NS ns.b.test.")}
+	}
+	return []dns.RR{test.SOA(soaB)}
+}
+
+func twoZoneChain(t *testing.T, withDNS64, exclude bool) plugin.Handler {
+	t.Helper()
+	_, prefix, _ := net.ParseCIDR("64:ff9b::/96")
+	calls := 0
+	b := &twoZoneBackend{}
+	s := &SIIT{IPv6Prefix: prefix, ExcludeAAAA: exclude, Next: b}
+	var top plugin.Handler = s
+	if withDNS64 {
+		d := &dns64.DNS64{Prefix: prefix, Next: s}
+		top = d
+		d.Upstream = reentrantUpstream{t: t, top: top, calls: &calls, maxOK: 30}
+	}
+	up := reentrantUpstream{t: t, top: top, calls: &calls, maxOK: 30}
+	s.Upstream, b.up = up, up
+	return top
+}
+
+func TestExcludeAAAATwoZoneAliases(t *testing.T) {
+	const mapped, synth = "64:ff9b::c000:22a", "64:ff9b::c000:22b"
+
+	cases := []struct {
+		name    string
+		qname   string
+		exclude bool
+		want    []string // expected AAAA
+		wantSOA string   // owner of the SOA expected in authority; "" if the answer is positive
+		wantTTL uint32
+	}{
+		{"direct dual-stack", "dual.b.test.", true, nil, "b.test.", 60},
+		{"alias to dual-stack", "alias-dual.a.test.", true, nil, "b.test.", 60},
+		{"direct A-only", "only.b.test.", true, []string{synth}, "", 0},
+		{"alias to A-only", "alias-only.a.test.", true, []string{synth}, "", 0},
+		{"exclude off: direct dual-stack", "dual.b.test.", false, []string{mapped}, "", 0},
+		{"exclude off: alias to dual-stack", "alias-dual.a.test.", false, []string{mapped}, "", 0},
+		{"exclude off: direct A-only", "only.b.test.", false, []string{synth}, "", 0},
+		{"exclude off: alias to A-only", "alias-only.a.test.", false, []string{synth}, "", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			top := twoZoneChain(t, true, tc.exclude)
+			rec := dnstest.NewRecorder(&test.ResponseWriter6{})
+			if _, err := top.ServeDNS(context.Background(), rec, aaaaQuery(tc.qname)); err != nil {
+				t.Fatal(err)
+			}
+			if rec.Msg.Rcode != dns.RcodeSuccess {
+				t.Fatalf("expected NOERROR, got rcode %d", rec.Msg.Rcode)
+			}
+			got := aaaaAnswers(rec.Msg)
+			if fmt.Sprint(got) != fmt.Sprint(tc.want) {
+				t.Fatalf("expected AAAA %v, got %v", tc.want, got)
+			}
+			if tc.wantSOA == "" {
+				return
+			}
+			soa := soaOf(t, rec.Msg)
+			if soa.Hdr.Name != tc.wantSOA || soa.Hdr.Ttl != tc.wantTTL {
+				t.Errorf("expected SOA %s with TTL %d, got %s with TTL %d", tc.wantSOA, tc.wantTTL, soa.Hdr.Name, soa.Hdr.Ttl)
+			}
+		})
+	}
+}
+
+// Without dns64 the alias also gets the SOA of the target's negative answer.
+func TestExcludeAAAATwoZoneAliasSIITOnly(t *testing.T) {
+	top := twoZoneChain(t, false, true)
+	rec := dnstest.NewRecorder(&test.ResponseWriter6{})
+	if _, err := top.ServeDNS(context.Background(), rec, aaaaQuery("alias-dual.a.test.")); err != nil {
+		t.Fatal(err)
+	}
+	if got := aaaaAnswers(rec.Msg); len(got) != 0 {
+		t.Fatalf("expected no AAAA, got %v", got)
+	}
+	if soa := soaOf(t, rec.Msg); soa.Hdr.Name != "b.test." || soa.Hdr.Ttl != 60 {
+		t.Errorf("expected the b.test. SOA with TTL 60, got %s TTL %d", soa.Hdr.Name, soa.Hdr.Ttl)
+	}
 }

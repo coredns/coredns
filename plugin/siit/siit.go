@@ -125,23 +125,37 @@ func (d *SIIT) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (
 // left the client sees a NODATA response (NOERROR, no answer), which is how
 // an absent AAAA RRset is normally signalled.
 func (d *SIIT) serveExcludeAAAA(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+	// The collector is shared with nested lookups (CNAME chasing into another
+	// zone) and with dns64, so that all of them agree on the final answer.
+	ctx, ex := dns64.WithExcluded(ctx)
+
 	nw := nonwriter.New(w)
 	rc, err := plugin.NextOrFailure(d.Name(), d.Next, ctx, nw, r)
 	if nw.Msg == nil { // somehow we didn't get a response (or raw bytes were written)
 		return rc, err
 	}
 
-	out, removed := d.excludeMappedAAAA(nw.Msg)
+	out, removed := d.excludeMappedAAAA(nw.Msg, ex)
 	if len(removed) > 0 {
 		excludedAAAACount.WithLabelValues(metrics.WithServer(ctx)).Add(float64(len(removed)))
-		// Tell dns64 (if it is serving this query) so that it does not
-		// synthesize the same addresses back from a native A record.
-		ex := dns64.ExcludedFromContext(ctx)
 		for _, ip := range removed {
 			ex.Add(ip)
 		}
-		if !hasType(out.Answer, dns.TypeAAAA) {
-			d.setNegativeAuthority(ctx, w, r, out) // out is our own shallow copy
+		// How to answer negatively for this name; used right below, and by dns64
+		// if it ends up with no AAAA either (e.g. translate_all).
+		positive := out
+		ex.SetNegative(func() []dns.RR { return d.negativeAuthority(ctx, w, r, positive) })
+	}
+
+	// An answer without AAAA after an exclusion, here or in a nested lookup, is
+	// a NODATA: it carries the SOA of the name where the exclusion happened (RFC
+	// 2308), not the NS set or the SOA of the zone holding an alias.
+	if out.Rcode == dns.RcodeSuccess && !hasType(out.Answer, dns.TypeAAAA) {
+		if neg, ok := ex.Negative(); ok {
+			cp := *out
+			cp.Ns = neg
+			cp.AuthenticatedData = false
+			out = &cp
 		}
 	}
 	w.WriteMsg(out)
@@ -157,16 +171,16 @@ func hasType(rrs []dns.RR, t uint16) bool {
 	return false
 }
 
-// setNegativeAuthority makes out a proper NODATA response (RFC 2308): the
-// authority section carries the zone SOA instead of the NS set of a positive
-// authoritative answer, which would otherwise read as a referral. The SOA TTL is
-// min(SOA TTL, SOA MINIMUM) (RFC 2308 section 3). An SOA already present is
-// used; otherwise it is looked up for the owner name the answer ends at. If none
-// can be found the authority section is left without SOA.
-func (d *SIIT) setNegativeAuthority(ctx context.Context, w dns.ResponseWriter, r *dns.Msg, out *dns.Msg) {
+// negativeAuthority returns the authority section of a negative (NODATA)
+// response for the answer in positive (RFC 2308): the zone SOA instead of the NS
+// set of a positive authoritative answer, which would read as a referral. The SOA
+// TTL is min(SOA TTL, SOA MINIMUM) (RFC 2308 section 3). An SOA already present
+// is used; otherwise it is looked up for the owner name the answer ends at. If
+// none can be found the section has no SOA.
+func (d *SIIT) negativeAuthority(ctx context.Context, w dns.ResponseWriter, r *dns.Msg, positive *dns.Msg) []dns.RR {
 	var soa *dns.SOA
-	rest := make([]dns.RR, 0, len(out.Ns))
-	for _, rr := range out.Ns {
+	rest := make([]dns.RR, 0, len(positive.Ns))
+	for _, rr := range positive.Ns {
 		switch v := rr.(type) {
 		case *dns.SOA:
 			if soa == nil {
@@ -178,15 +192,14 @@ func (d *SIIT) setNegativeAuthority(ctx context.Context, w dns.ResponseWriter, r
 		}
 	}
 	if soa == nil {
-		soa = d.lookupSOA(ctx, w, r, out)
+		soa = d.lookupSOA(ctx, w, r, positive)
 	}
-
-	out.Ns = rest
-	if soa != nil {
-		neg := dns.Copy(soa).(*dns.SOA) // never alter the upstream's (possibly cached) record
-		neg.Hdr.Ttl = min(neg.Hdr.Ttl, neg.Minttl)
-		out.Ns = append([]dns.RR{neg}, rest...)
+	if soa == nil {
+		return rest
 	}
+	neg := dns.Copy(soa).(*dns.SOA) // never alter the upstream's (possibly cached) record
+	neg.Hdr.Ttl = min(neg.Hdr.Ttl, neg.Minttl)
+	return append([]dns.RR{neg}, rest...)
 }
 
 // lookupSOA finds the SOA that applies to the name at which out's answer ends.
@@ -232,18 +245,21 @@ func terminalName(name string, answer []dns.RR) string {
 
 // excludeMappedAAAA returns resp without the AAAA records whose address is
 // part of the SIIT mapping, together with the addresses removed. When nothing
-// is removed, resp itself is returned. resp is never modified.
+// is removed, resp itself is returned. resp is never modified. AAAA addresses
+// that dns64 synthesized (ex) are kept.
 //
 // RRSIGs covering the AAAA RRset of an owner name that was modified are dropped
 // too: they can no longer validate, and keeping them would only confuse
 // validating resolvers. The AD bit is cleared for the same reason.
-func (d *SIIT) excludeMappedAAAA(resp *dns.Msg) (*dns.Msg, []net.IP) {
+func (d *SIIT) excludeMappedAAAA(resp *dns.Msg, ex *dns64.Excluded) (*dns.Msg, []net.IP) {
 	var removed []net.IP
 	var touched map[string]struct{}
 	kept := make([]dns.RR, 0, len(resp.Answer))
 
 	for _, rr := range resp.Answer {
-		if aaaa, ok := rr.(*dns.AAAA); ok {
+		// An address dns64 synthesized for this query (for instance behind an
+		// alias, in a nested lookup) is not a mapped record of the zone.
+		if aaaa, ok := rr.(*dns.AAAA); ok && !ex.IsSynthesized(aaaa.AAAA) {
 			if _, mapped := to4(d.Eam4, d.IPv6Prefix, aaaa.AAAA); mapped {
 				if touched == nil {
 					touched = make(map[string]struct{})
