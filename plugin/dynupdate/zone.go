@@ -178,6 +178,12 @@ func sameRR(a, b dns.RR) bool {
 	if a == nil || b == nil {
 		return false
 	}
+	if _, ok := a.(*dns.RR_Header); ok {
+		return false
+	}
+	if _, ok := b.(*dns.RR_Header); ok {
+		return false
+	}
 
 	ah, bh := a.Header(), b.Header()
 	if ah.Rrtype != bh.Rrtype || !strings.EqualFold(ah.Name, bh.Name) {

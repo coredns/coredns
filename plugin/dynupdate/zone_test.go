@@ -20,7 +20,7 @@ func TestSameRR(t *testing.T) {
 		{"domain RDATA case", "alias.example.org. 60 IN CNAME host.example.org.", "alias.example.org. 60 IN CNAME HOST.example.org.", true},
 		{"text RDATA case", `host.example.org. 60 IN TXT "text"`, `host.example.org. 60 IN TXT "TEXT"`, false},
 		{"text parts", `host.example.org. 60 IN TXT "a" "b"`, `host.example.org. 60 IN TXT "ab"`, false},
-		{"escaped owner", `a\.b.example.org. 60 IN A 192.0.2.1`, `a\046b.example.org. 60 IN A 192.0.2.1`, false},
+		{"escaped owner", `a\.b.example.org. 60 IN A 192.0.2.1`, `a.b.example.org. 60 IN A 192.0.2.1`, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -43,5 +43,23 @@ func TestSameRR(t *testing.T) {
 	rr := mustRR(t, "host.example.org. 60 IN A 192.0.2.1")
 	if sameRR(nil, rr) || sameRR(rr, nil) || sameRR(nil, nil) {
 		t.Fatal("nil record compared equal")
+	}
+}
+
+func TestSameRRBareHeader(t *testing.T) {
+	rr := mustRR(t, "host.example.org. 60 IN A 192.0.2.1")
+	header := *rr.Header()
+	for _, class := range []uint16{dns.ClassINET, dns.ClassNONE} {
+		header.Class = class
+		other := header
+		for _, b := range []dns.RR{&other, rr} {
+			if sameRR(&header, b) || sameRR(b, &header) {
+				t.Fatalf("bare header compared equal to %T with class %d", b, class)
+			}
+		}
+	}
+	var missing *dns.RR_Header
+	if sameRR(missing, rr) || sameRR(rr, missing) || sameRR(missing, missing) {
+		t.Fatal("nil header compared equal")
 	}
 }
