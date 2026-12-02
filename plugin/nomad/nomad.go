@@ -147,8 +147,8 @@ func addServiceResponses(m *dns.Msg, svcRegistrations []*api.ServiceRegistration
 				return err
 			}
 		default:
-			m.Rcode = dns.RcodeNotImplemented
-			return fmt.Errorf("query type not implemented")
+			// The name exists, there are just no records of this type: NODATA.
+			return nil
 		}
 	}
 	return nil
