@@ -41,11 +41,14 @@ func IsSynthesisLookup(ctx context.Context) bool {
 
 type excludedCtxKey struct{}
 
-// servingCtxKey marks a context as belonging to a query dns64 is serving.
-type servingCtxKey struct{}
+// servingCtxKey marks a context as belonging to a query this dns64 instance is
+// serving. It is per instance: a lookup nested into another server block runs
+// another instance, with its own configuration, which must do its own work.
+type servingCtxKey struct{ d *DNS64 }
 
-// Excluded is shared, through the context, by every lookup that belongs to one
-// AAAA query. It lets siit and dns64 agree on the final answer:
+// Excluded is shared, through the context, by the dns64 and siit instances of
+// one server block for one AAAA query (see ExcludedForSIIT for what happens when
+// a lookup crosses into another block). It lets them agree on the final answer:
 //   - siit reports the AAAA addresses it removed, and dns64 never synthesizes
 //     those, not even from a native A record;
 //   - siit supplies the negative authority (the SOA) for an answer that ends up
@@ -60,19 +63,37 @@ type Excluded struct {
 	addrs     []net.IP
 	excluding bool
 
+	// The instances (one server block) the collector belongs to.
+	dns64 *DNS64
+	siit  any
+
 	negFn   func() []dns.RR
 	neg     []dns.RR
 	negDone bool
 }
 
-// WithExcluded returns the collector already installed in ctx, or installs a new
-// one. It is how the outermost handler of a query and the nested lookups it
-// triggers end up with the same collector.
-func WithExcluded(ctx context.Context) (context.Context, *Excluded) {
-	if e := ExcludedFromContext(ctx); e != nil {
+// ExcludedForSIIT returns the collector that belongs to the siit instance owner:
+// the one already in ctx when it is owner's (or when no siit claimed it yet, in
+// which case owner claims it), otherwise a new one that shadows it. A lookup
+// that crosses into another server block thus gets a collector of its own and
+// neither reads nor changes the state of the query it was nested in.
+func ExcludedForSIIT(ctx context.Context, owner any) (context.Context, *Excluded) {
+	if e := ExcludedFromContext(ctx); e != nil && (e.siit == nil || e.siit == owner) {
+		e.siit = owner
 		return ctx, e
 	}
-	e := &Excluded{}
+	e := &Excluded{siit: owner}
+	return context.WithValue(ctx, excludedCtxKey{}, e), e
+}
+
+// excludedFor is the dns64 counterpart: within a server block dns64 runs before
+// siit, so a collector that another dns64 or an already claimed one holds
+// belongs to a different block.
+func (d *DNS64) excludedFor(ctx context.Context) (context.Context, *Excluded) {
+	if e := ExcludedFromContext(ctx); e != nil && e.dns64 == d {
+		return ctx, e
+	}
+	e := &Excluded{dns64: d}
 	return context.WithValue(ctx, excludedCtxKey{}, e), e
 }
 
@@ -181,16 +202,16 @@ func (d *DNS64) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) 
 	}
 
 	// Plugins below us (siit) report here the AAAA addresses they removed.
-	ctx, ex := WithExcluded(ctx)
+	ctx, ex := d.excludedFor(ctx)
 
 	// A lookup nested in a query we are already serving (e.g. file following a
 	// CNAME into another zone) is left alone while siit excludes addresses: the
 	// outermost query does the work on the flattened answer, and what a cache
 	// below us stores stays independent of this per-query state.
-	if ctx.Value(servingCtxKey{}) != nil && ex.Excluding() {
+	if ctx.Value(servingCtxKey{d}) != nil && ex.Excluding() {
 		return plugin.NextOrFailure(d.Name(), d.Next, ctx, w, r)
 	}
-	ctx = context.WithValue(ctx, servingCtxKey{}, true)
+	ctx = context.WithValue(ctx, servingCtxKey{d}, true)
 
 	// Pass the request to the next plugin in the chain, but intercept the response.
 	nw := nonwriter.New(w)

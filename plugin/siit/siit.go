@@ -45,9 +45,11 @@ type SIIT struct {
 // client). Unexported so it can't collide with keys set by other packages.
 type synthesisCtxKey struct{}
 
-// servingAAAACtxKey marks a context as belonging to an AAAA query on which
-// exclude_aaaa is being applied.
-type servingAAAACtxKey struct{}
+// servingAAAACtxKey marks a context as belonging to an AAAA query on which this
+// siit instance applies exclude_aaaa. It is per instance: a lookup nested into
+// another server block runs another instance, with its own mapping, which must
+// apply it.
+type servingAAAACtxKey struct{ d *SIIT }
 
 // markSynthesisLookup flags ctx as carrying a nested lookup issued by SIIT's
 // own synthesis logic. The flag propagates through every
@@ -85,7 +87,7 @@ func (d *SIIT) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (
 		// following a CNAME into another zone) is passed through: the
 		// exclusion is applied once, on the flattened answer of the outermost
 		// query. Otherwise what a cache below us stores would depend on it.
-		if ctx.Value(servingAAAACtxKey{}) != nil {
+		if ctx.Value(servingAAAACtxKey{d}) != nil {
 			return plugin.NextOrFailure(d.Name(), d.Next, ctx, w, r)
 		}
 		return d.serveExcludeAAAA(ctx, w, r)
@@ -136,12 +138,12 @@ func (d *SIIT) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (
 // left the client sees a NODATA response (NOERROR, no answer), which is how
 // an absent AAAA RRset is normally signalled.
 func (d *SIIT) serveExcludeAAAA(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
-	// The collector is shared with dns64, so that both agree on the final
-	// answer. Nested lookups (CNAME chasing into another zone) are passed
-	// through, see ServeDNS.
-	ctx, ex := dns64.WithExcluded(ctx)
+	// The collector is shared with the dns64 of this server block, so that both
+	// agree on the final answer. Nested lookups (CNAME chasing into another
+	// zone) served by this same instance are passed through, see ServeDNS.
+	ctx, ex := dns64.ExcludedForSIIT(ctx, d)
 	ex.SetExcluding()
-	ctx = context.WithValue(ctx, servingAAAACtxKey{}, true)
+	ctx = context.WithValue(ctx, servingAAAACtxKey{d}, true)
 
 	nw := nonwriter.New(w)
 	rc, err := plugin.NextOrFailure(d.Name(), d.Next, ctx, nw, r)

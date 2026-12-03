@@ -798,3 +798,224 @@ func TestExcludeAAAATwoZoneAliasesWithCache(t *testing.T) {
 		}
 	}
 }
+
+// ---- Two server blocks: the alias and its target are in different blocks ----
+
+type zoneKey struct {
+	name string
+	typ  uint16
+}
+
+// fileZone emulates the file plugin of one server block: it follows a CNAME by
+// re-entering the whole server (the upstream), so the target is served by the
+// plugin chain of the block that owns it, and it keeps the authority of its own
+// zone, as file does.
+type fileZone struct {
+	up     UpstreamInt
+	soa    string
+	cnames map[string]string
+	rrs    map[zoneKey][]dns.RR
+}
+
+func (*fileZone) Name() string { return "filezone" }
+func (z *fileZone) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+	q := r.Question[0]
+	m := new(dns.Msg)
+	m.SetReply(r)
+	m.Authoritative = true
+
+	if target, ok := z.cnames[q.Name]; ok {
+		resp, err := z.up.Lookup(ctx, request.Request{W: w, Req: r}, target, q.Qtype)
+		if err != nil {
+			return dns.RcodeServerFailure, err
+		}
+		m.Answer = append([]dns.RR{test.CNAME(q.Name + " 60 IN CNAME " + target)}, resp.Answer...)
+	} else {
+		m.Answer = z.rrs[zoneKey{q.Name, q.Qtype}]
+	}
+
+	origin := test.SOA(z.soa).Header().Name
+	if len(m.Answer) > 0 {
+		m.Ns = []dns.RR{test.NS(origin + " 3600 IN NS ns." + origin)}
+	} else {
+		m.Ns = []dns.RR{test.SOA(z.soa)}
+	}
+	w.WriteMsg(m)
+	return dns.RcodeSuccess, nil
+}
+
+// server dispatches a query to the plugin chain of the server block that owns
+// its name, like the real server does.
+type server struct{ blocks map[string]plugin.Handler }
+
+func (*server) Name() string { return "server" }
+func (s *server) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+	for suffix, h := range s.blocks {
+		if dns.IsSubDomain(suffix, r.Question[0].Name) {
+			return h.ServeDNS(ctx, w, r)
+		}
+	}
+	return dns.RcodeRefused, nil
+}
+
+type blockOpts struct {
+	zone         *fileZone
+	siit         bool              // siit with exclude_aaaa
+	eam          map[string]net.IP // siit eam entries
+	dns64Prefix  string            // "" means no dns64 in the block
+	translateAll bool              // dns64 translate_all
+	cache        bool              // cache plugin below siit, as in plugin.cfg
+}
+
+// newServer builds one plugin chain (dns64 -> siit -> [cache] -> file) per block,
+// all sharing one server that the nested lookups re-enter.
+func newServer(t *testing.T, blocks map[string]blockOpts) *server {
+	t.Helper()
+	srv := &server{blocks: map[string]plugin.Handler{}}
+	calls := 0
+	up := reentrantUpstream{t: t, top: srv, calls: &calls, maxOK: 80}
+	_, siitPrefix, _ := net.ParseCIDR("64:ff9b::/96")
+
+	for suffix, o := range blocks {
+		o.zone.up = up
+		var next plugin.Handler = o.zone
+		if o.cache {
+			c := cache.New()
+			c.Next = next
+			next = c
+		}
+		if o.siit {
+			s := &SIIT{IPv6Prefix: siitPrefix, Eam4: o.eam, ExcludeAAAA: true, Next: next, Upstream: up}
+			next = s
+		}
+		if o.dns64Prefix != "" {
+			_, p, _ := net.ParseCIDR(o.dns64Prefix)
+			next = &dns64.DNS64{Prefix: p, TranslateAll: o.translateAll, Next: next, Upstream: up}
+		}
+		srv.blocks[suffix] = next
+	}
+	return srv
+}
+
+// ask sends the query n times and returns the replies.
+func ask(t *testing.T, h plugin.Handler, qname string, n int) []*dns.Msg {
+	t.Helper()
+	out := make([]*dns.Msg, 0, n)
+	for range n {
+		rec := dnstest.NewRecorder(&test.ResponseWriter6{})
+		if _, err := h.ServeDNS(context.Background(), rec, aaaaQuery(qname)); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, rec.Msg)
+	}
+	return out
+}
+
+// Only the target's block maps 2001:db8:b::42, and both blocks have exclude_aaaa.
+// The alias, in the other block, must behave like the target: the block that
+// owns the mapping applies it to the nested lookup, with and without a cache.
+func TestExcludeAAAATwoBlocksSIIT(t *testing.T) {
+	for _, withCache := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cache=%v", withCache), func(t *testing.T) {
+			srv := newServer(t, map[string]blockOpts{
+				"a.test.": {
+					zone: &fileZone{
+						soa:    "a.test. 3600 IN SOA ns.a.test. hostmaster.a.test. 1 7200 3600 1209600 3600",
+						cnames: map[string]string{"alias.a.test.": "mapped.b.test."},
+					},
+					siit: true, cache: withCache,
+				},
+				"b.test.": {
+					zone: &fileZone{
+						soa: "b.test. 3600 IN SOA ns.b.test. hostmaster.b.test. 1 7200 3600 1209600 60",
+						rrs: map[zoneKey][]dns.RR{
+							{"mapped.b.test.", dns.TypeAAAA}: {test.AAAA("mapped.b.test. 60 IN AAAA 2001:db8:b::42")},
+							{"mapped.b.test.", dns.TypeA}:    {test.A("mapped.b.test. 60 IN A 192.0.2.42")},
+						},
+					},
+					siit: true, cache: withCache,
+					eam: map[string]net.IP{"2001:db8:b::42": net.ParseIP("192.0.2.42")},
+				},
+			})
+
+			for _, qname := range []string{"mapped.b.test.", "alias.a.test."} {
+				for i, m := range ask(t, srv, qname, 3) {
+					if m.Rcode != dns.RcodeSuccess {
+						t.Fatalf("%s #%d: rcode %d", qname, i, m.Rcode)
+					}
+					if got := aaaaAnswers(m); len(got) != 0 {
+						t.Errorf("%s #%d: the target block's mapping was bypassed, got AAAA %v", qname, i, got)
+					}
+				}
+			}
+			// The direct query to the target is a negative answer of its own zone.
+			if soa := soaOf(t, ask(t, srv, "mapped.b.test.", 1)[0]); soa.Hdr.Name != "b.test." || soa.Hdr.Ttl != 60 {
+				t.Errorf("expected the b.test. SOA with TTL 60, got %s TTL %d", soa.Hdr.Name, soa.Hdr.Ttl)
+			}
+		})
+	}
+}
+
+// Both blocks use the same dns64 prefix; translate_all is only on the target's
+// block and exclude_aaaa only on the alias' block. The target's dns64 behaviour
+// must survive behind the alias: the alias answers what the target answers.
+func TestExcludeAAAATwoBlocksDNS64TranslateAll(t *testing.T) {
+	const synth = "2001:db8:64::c000:22a"
+	for _, withCache := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cache=%v", withCache), func(t *testing.T) {
+			srv := newServer(t, map[string]blockOpts{
+				"a.test.": {
+					zone: &fileZone{
+						soa:    "a.test. 3600 IN SOA ns.a.test. hostmaster.a.test. 1 7200 3600 1209600 3600",
+						cnames: map[string]string{"alias.a.test.": "target.b.test."},
+					},
+					siit: true, dns64Prefix: "2001:db8:64::/96", cache: withCache,
+				},
+				"b.test.": {
+					zone: &fileZone{
+						soa: "b.test. 3600 IN SOA ns.b.test. hostmaster.b.test. 1 7200 3600 1209600 60",
+						rrs: map[zoneKey][]dns.RR{
+							{"target.b.test.", dns.TypeA}:    {test.A("target.b.test. 60 IN A 192.0.2.42")},
+							{"target.b.test.", dns.TypeAAAA}: {test.AAAA("target.b.test. 60 IN AAAA 2001:db8:b::42")},
+						},
+					},
+					dns64Prefix: "2001:db8:64::/96", translateAll: true, cache: withCache,
+				},
+			})
+
+			for _, qname := range []string{"target.b.test.", "alias.a.test."} {
+				for i, m := range ask(t, srv, qname, 3) {
+					if got := aaaaAnswers(m); fmt.Sprint(got) != fmt.Sprint([]string{synth}) {
+						t.Errorf("%s #%d: expected only the synthesized %s (translate_all of the target), got %v", qname, i, synth, got)
+					}
+				}
+			}
+		})
+	}
+}
+
+// Within one block a CNAME into another zone of the same block is still handled
+// once, on the flattened answer, so a cache below cannot change the outcome.
+// This guards the same-block case against the per-instance scoping above.
+func TestExcludeAAAASameBlockOtherZone(t *testing.T) {
+	srv := newServer(t, map[string]blockOpts{
+		"test.": {
+			zone: &fileZone{
+				soa:    "b.test. 3600 IN SOA ns.b.test. hostmaster.b.test. 1 7200 3600 1209600 60",
+				cnames: map[string]string{"alias.a.test.": "mapped.b.test."},
+				rrs: map[zoneKey][]dns.RR{
+					{"mapped.b.test.", dns.TypeAAAA}: {test.AAAA("mapped.b.test. 60 IN AAAA 2001:db8:b::42")},
+				},
+			},
+			siit: true, cache: true,
+			eam: map[string]net.IP{"2001:db8:b::42": net.ParseIP("192.0.2.42")},
+		},
+	})
+	for _, qname := range []string{"mapped.b.test.", "alias.a.test."} {
+		for i, m := range ask(t, srv, qname, 3) {
+			if got := aaaaAnswers(m); len(got) != 0 {
+				t.Errorf("%s #%d: mapped address returned: %v", qname, i, got)
+			}
+		}
+	}
+}
