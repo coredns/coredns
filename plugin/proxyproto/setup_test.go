@@ -88,6 +88,80 @@ func TestSetup(t *testing.T) {
 	}
 }
 
+func TestTLVMetadataFlag(t *testing.T) {
+	tests := []struct {
+		input     string
+		shouldErr bool
+		expectTLV bool
+	}{
+		{"proxyproto {\ntlv_metadata\n}", false, true},
+		{"proxyproto {\nallow 10.0.0.0/8\ntlv_metadata\n}", false, true},
+		// absent -> disabled
+		{"proxyproto {\nallow 10.0.0.0/8\n}", false, false},
+		// takes no arguments
+		{"proxyproto {\ntlv_metadata on\n}", true, false},
+	}
+	for i, test := range tests {
+		c := caddy.NewTestController("dns", test.input)
+		err := setup(c)
+		if test.shouldErr && err == nil {
+			t.Errorf("Test %d: expected error, got none for %q", i, test.input)
+			continue
+		}
+		if !test.shouldErr && err != nil {
+			t.Errorf("Test %d: unexpected error for %q: %v", i, test.input, err)
+			continue
+		}
+		if test.shouldErr {
+			continue
+		}
+		cfg := dnsserver.GetConfig(c)
+		if cfg.ProxyProtoTLVMetadata != test.expectTLV {
+			t.Errorf("Test %d: ProxyProtoTLVMetadata = %v, want %v for %q", i, cfg.ProxyProtoTLVMetadata, test.expectTLV, test.input)
+		}
+	}
+}
+
+func TestUnsafeDefaultIsIgnored(t *testing.T) {
+	for _, input := range []string{
+		"proxyproto",
+		"proxyproto {\nallow\n}",
+	} {
+		c := caddy.NewTestController("dns", input)
+		if err := setup(c); err != nil {
+			t.Fatal(err)
+		}
+
+		cfg := dnsserver.GetConfig(c)
+		policy, err := cfg.ProxyProtoConnPolicy(proxyprotoLib.ConnPolicyOptions{
+			Upstream: &net.TCPAddr{IP: net.ParseIP("192.0.2.1"), Port: 53},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if policy != proxyprotoLib.IGNORE {
+			t.Fatalf("Expected IGNORE for %q, got %v", input, policy)
+		}
+	}
+}
+
+func TestExplicitUseWithoutAllow(t *testing.T) {
+	c := caddy.NewTestController("dns", "proxyproto {\ndefault use\n}")
+	if err := setup(c); err != nil {
+		t.Fatal(err)
+	}
+
+	policy, err := dnsserver.GetConfig(c).ProxyProtoConnPolicy(proxyprotoLib.ConnPolicyOptions{
+		Upstream: &net.TCPAddr{IP: net.ParseIP("192.0.2.1"), Port: 53},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if policy != proxyprotoLib.USE {
+		t.Fatalf("Expected USE, got %v", policy)
+	}
+}
+
 func TestDefaultPolicyWithoutAllow(t *testing.T) {
 	c := caddy.NewTestController(
 		"dns",
@@ -114,5 +188,28 @@ func TestDefaultPolicyWithoutAllow(t *testing.T) {
 
 	if policy != proxyprotoLib.REJECT {
 		t.Fatalf("Expected REJECT, got %v", policy)
+	}
+}
+
+func TestAllowLinkLocalIPv6WithZone(t *testing.T) {
+	upstreams := map[string]net.Addr{
+		"tcp": &net.TCPAddr{IP: net.ParseIP("fe80::1"), Port: 53, Zone: "eth0"},
+		"udp": &net.UDPAddr{IP: net.ParseIP("fe80::1"), Port: 53, Zone: "eth0"},
+	}
+	for name, upstream := range upstreams {
+		t.Run(name, func(t *testing.T) {
+			c := caddy.NewTestController("dns", "proxyproto {\nallow fe80::/10\n}")
+			if err := setup(c); err != nil {
+				t.Fatal(err)
+			}
+
+			policy, err := dnsserver.GetConfig(c).ProxyProtoConnPolicy(proxyprotoLib.ConnPolicyOptions{Upstream: upstream})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if policy != proxyprotoLib.USE {
+				t.Fatalf("Expected USE for %s, got %v", upstream, policy)
+			}
+		})
 	}
 }

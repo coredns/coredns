@@ -110,12 +110,26 @@ func (r *Request) RemoteAddr() string { return r.W.RemoteAddr().String() }
 // LocalAddr returns the net.Addr of the server handling the current request.
 func (r *Request) LocalAddr() string { return r.W.LocalAddr().String() }
 
+// unwrapAddr returns the underlying net.Addr for addresses that wrap a real
+// transport address (implementing Unwrap() net.Addr), so transport/family
+// classification sees the concrete *net.TCPAddr or *net.UDPAddr. Plain
+// addresses are returned unchanged.
+func unwrapAddr(a net.Addr) net.Addr {
+	if u, ok := a.(interface{ Unwrap() net.Addr }); ok {
+		if inner := u.Unwrap(); inner != nil {
+			return inner
+		}
+	}
+	return a
+}
+
 // Proto gets the protocol used as the transport. This will be udp or tcp.
 func (r *Request) Proto() string {
-	if _, ok := r.W.RemoteAddr().(*net.UDPAddr); ok {
+	ra := unwrapAddr(r.W.RemoteAddr())
+	if _, ok := ra.(*net.UDPAddr); ok {
 		return "udp"
 	}
-	if _, ok := r.W.RemoteAddr().(*net.TCPAddr); ok {
+	if _, ok := ra.(*net.TCPAddr); ok {
 		return "tcp"
 	}
 	return "udp"
@@ -128,7 +142,7 @@ func (r *Request) Family() int {
 	}
 
 	var a net.IP
-	ip := r.W.RemoteAddr()
+	ip := unwrapAddr(r.W.RemoteAddr())
 	if i, ok := ip.(*net.UDPAddr); ok {
 		a = i.IP
 	}
@@ -213,11 +227,17 @@ func (r *Request) SizeAndDo(m *dns.Msg) bool {
 	return true
 }
 
-// Scrub scrubs the reply message so that it will fit the client's buffer. It will first
-// check if the reply fits without compression and then *with* compression.
+// Scrub scrubs the reply message so that it will fit the client's buffer. For UDP it will
+// first check if the reply fits without compression and then *with* compression (and
+// compresses replies exceeding IPv4/IPv6 fragmentation limits). For TCP it always enables
+// compression.
 // Note, the TC bit will be set regardless of protocol, even TCP message will
 // get the bit, the client should then retry with pigeons.
 func (r *Request) Scrub(reply *dns.Msg) *dns.Msg {
+	if reply == nil {
+		return nil
+	}
+
 	if r.Proto() == "udp" {
 		edns.TruncateOptions(reply, r.Size())
 	}
@@ -227,7 +247,15 @@ func (r *Request) Scrub(reply *dns.Msg) *dns.Msg {
 		return reply
 	}
 
-	if r.Proto() == "udp" {
+	switch r.Proto() {
+	case "tcp":
+		// Always enable DNS name compression for TCP responses. Even though the
+		// protocol limit is 64 KiB (so Truncate leaves Compress false when the
+		// uncompressed message fits), clients with smaller receive buffers
+		// (such as musl's 768-byte TCP buffer) rely on standard RFC 1035
+		// compression to keep responses compact.
+		reply.Compress = true
+	case "udp":
 		rl := reply.Len()
 		// Last ditch attempt to avoid fragmentation, if the size is bigger than the v4/v6 UDP fragmentation
 		// limit and sent via UDP compress it (in the hope we go under that limit). Limits taken from NSD:

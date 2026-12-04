@@ -535,10 +535,11 @@ func TestCacheInsertion(t *testing.T) {
 			state := request.Request{W: &test.ResponseWriter{}, Req: m}
 
 			mt, _ := response.Typify(m, utc)
-			valid, k := key(state.Name(), m, mt, state.Do(), state.Req.CheckingDisabled)
+			valid, k := key(state.Name(), m, mt, state.Req.CheckingDisabled)
 
 			if valid {
 				// Insert cache entry
+				crr.state = state
 				crr.set(m, k, mt, c.pttl)
 			}
 
@@ -644,6 +645,192 @@ func TestCacheServfailTTL0(t *testing.T) {
 	c.ServeDNS(ctx, &test.ResponseWriter{}, req)
 	if c.ncache.Len() != 0 {
 		t.Errorf("SERVFAIL response should not have been cached")
+	}
+}
+
+// TestCacheServfailDuration uses a controlled clock so even a nanosecond
+// lifetime can be checked without relying on the timing of client retries.
+func TestCacheServfailDuration(t *testing.T) {
+	for _, written := range []bool{false, true} {
+		for _, stale := range []bool{false, true} {
+			for _, duration := range []time.Duration{time.Nanosecond, 500 * time.Millisecond, 1500 * time.Millisecond, 5 * time.Second, 5 * time.Minute} {
+				t.Run(fmt.Sprintf("written=%t/stale=%t/%s", written, stale, duration), func(t *testing.T) {
+					c := New()
+					c.failttl = duration
+					if stale {
+						c.staleUpTo = time.Minute
+						c.verifyStale = true
+					}
+					start := time.Now()
+					now := start
+					c.now = func() time.Time { return now }
+					calls := 0
+					failure := servFailBackend(300)
+					c.Next = plugin.HandlerFunc(func(_ context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+						calls++
+						if written {
+							return failure.ServeDNS(context.Background(), w, r)
+						}
+						return dns.RcodeServerFailure, fmt.Errorf("upstream timeout")
+					})
+					req := new(dns.Msg)
+					req.SetQuestion("example.org.", dns.TypeA)
+					ret, err := c.ServeDNS(context.Background(), &test.ResponseWriter{}, req)
+					if ret != dns.RcodeServerFailure || (err == nil) != written || calls != 1 {
+						t.Fatalf("initial failure: rcode=%d, err=%v, backend calls=%d", ret, err, calls)
+					}
+
+					for _, elapsed := range []time.Duration{0, duration / 2, duration - time.Nanosecond} {
+						now = start.Add(elapsed)
+						rec := dnstest.NewRecorder(&test.ResponseWriter{})
+						ret, err := c.ServeDNS(context.Background(), rec, req)
+						if ret != dns.RcodeSuccess || err != nil || calls != 1 || rec.Msg == nil || rec.Msg.Rcode != dns.RcodeServerFailure {
+							t.Fatalf("at %s of %s: rcode=%d, err=%v, backend calls=%d, response=%v", elapsed, duration, ret, err, calls, rec.Msg)
+						}
+						if written {
+							ttl := uint32(duration/time.Second - elapsed/time.Second)
+							if len(rec.Msg.Ns) != 1 || rec.Msg.Ns[0].Header().Ttl != ttl {
+								t.Fatalf("at %s of %s: expected wire TTL %d, got %v", elapsed, duration, ttl, rec.Msg.Ns)
+							}
+						}
+					}
+
+					// Once the failure interval ends, a healthy backend must be
+					// retried, including when stale verification is enabled.
+					healthy := ttlBackend(300)
+					c.Next = plugin.HandlerFunc(func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+						calls++
+						return healthy.ServeDNS(ctx, w, r)
+					})
+					now = start.Add(duration + time.Nanosecond)
+					for range 2 {
+						rec := dnstest.NewRecorder(&test.ResponseWriter{})
+						ret, err := c.ServeDNS(context.Background(), rec, req)
+						if ret != dns.RcodeSuccess || err != nil || calls != 2 || rec.Msg == nil || rec.Msg.Rcode != dns.RcodeSuccess || len(rec.Msg.Answer) != 1 {
+							t.Fatalf("after %s: rcode=%d, err=%v, backend calls=%d, response=%v", duration, ret, err, calls, rec.Msg)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+// TestCacheServfailOnTimeout verifies that a resolver which fails without
+// writing a response (e.g. forward on an upstream timeout) is cached as a
+// SERVFAIL bounded by the servfail TTL, so client retries are answered from
+// the cache instead of reaching the upstream again.
+func TestCacheServfailOnTimeout(t *testing.T) {
+	c := New()
+	c.minpttl = minTTL
+	c.minnttl = minNTTL
+	c.failttl = 5 * time.Second
+
+	backendQueries := 0
+	c.Next = plugin.HandlerFunc(func(context.Context, dns.ResponseWriter, *dns.Msg) (int, error) {
+		backendQueries++
+		return dns.RcodeServerFailure, fmt.Errorf("upstream timeout")
+	})
+
+	req := new(dns.Msg)
+	req.SetQuestion("example.org.", dns.TypeA)
+	ctx := context.TODO()
+
+	// The first query is a miss and reaches the failing backend.
+	if ret, err := c.ServeDNS(ctx, &test.ResponseWriter{}, req); err == nil || ret != dns.RcodeServerFailure {
+		t.Fatalf("expected SERVFAIL from backend, got rcode %d and error %v", ret, err)
+	}
+	if backendQueries != 1 {
+		t.Fatalf("expected 1 backend query, got %d", backendQueries)
+	}
+
+	// The failure should now be cached.
+	rec := dnstest.NewRecorder(&test.ResponseWriter{})
+	if ret, err := c.ServeDNS(ctx, rec, req); err != nil || ret != dns.RcodeSuccess {
+		t.Fatalf("expected cached response, got rcode %d and error %v", ret, err)
+	}
+	if backendQueries != 1 {
+		t.Fatalf("expected the timeout to be cached, but the backend was queried again (%d times)", backendQueries)
+	}
+	if rec.Msg == nil || rec.Msg.Rcode != dns.RcodeServerFailure {
+		t.Fatalf("expected a cached SERVFAIL response, got %v", rec.Msg)
+	}
+}
+
+// TestCacheServfailOnTimeoutDisabled verifies that a zero servfail TTL keeps the
+// previous behaviour and leaves the failure uncached.
+func TestCacheServfailOnTimeoutDisabled(t *testing.T) {
+	c := New()
+	c.minpttl = minTTL
+	c.minnttl = minNTTL
+	c.failttl = 0
+
+	backendQueries := 0
+	c.Next = plugin.HandlerFunc(func(context.Context, dns.ResponseWriter, *dns.Msg) (int, error) {
+		backendQueries++
+		return dns.RcodeServerFailure, fmt.Errorf("upstream timeout")
+	})
+
+	req := new(dns.Msg)
+	req.SetQuestion("example.org.", dns.TypeA)
+	ctx := context.TODO()
+
+	c.ServeDNS(ctx, &test.ResponseWriter{}, req)
+	c.ServeDNS(ctx, &test.ResponseWriter{}, req)
+	if backendQueries != 2 {
+		t.Fatalf("expected the failure not to be cached, got %d backend queries", backendQueries)
+	}
+}
+
+// TestCacheServfailOnCanceledRequest verifies that a failure caused by a
+// canceled request context (e.g. a canceled DoH request) is not stored in the
+// shared SERVFAIL cache and therefore cannot make subsequent healthy requests
+// fail.
+func TestCacheServfailOnCanceledRequest(t *testing.T) {
+	c := New()
+	c.minpttl = minTTL
+	c.minnttl = minNTTL
+	c.failttl = 5 * time.Second
+
+	backendQueries := 0
+	c.Next = plugin.HandlerFunc(func(_ context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+		backendQueries++
+		if backendQueries == 1 {
+			// Simulate forward returning SERVFAIL without writing a response
+			// because the request was canceled.
+			return dns.RcodeServerFailure, fmt.Errorf("request canceled")
+		}
+		m := new(dns.Msg)
+		m.SetReply(r)
+		m.Response, m.RecursionAvailable = true, true
+		m.Answer = []dns.RR{test.A(fmt.Sprintf("%s 300 IN A 192.0.2.1", r.Question[0].Name))}
+		w.WriteMsg(m)
+		return dns.RcodeSuccess, nil
+	})
+
+	req := new(dns.Msg)
+	req.SetQuestion("example.org.", dns.TypeA)
+
+	// A canceled request must not populate the shared failure cache.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := c.ServeDNS(canceledCtx, &test.ResponseWriter{}, req); err == nil {
+		t.Fatal("expected an error from the canceled request")
+	}
+	if c.ncache.Len() != 0 {
+		t.Fatalf("canceled request must not be cached as a failure, got %d entries", c.ncache.Len())
+	}
+
+	// A subsequent healthy request must reach the backend and succeed.
+	rec := dnstest.NewRecorder(&test.ResponseWriter{})
+	if ret, err := c.ServeDNS(context.TODO(), rec, req); err != nil || ret != dns.RcodeSuccess {
+		t.Fatalf("expected healthy answer, got rcode %d and error %v", ret, err)
+	}
+	if backendQueries != 2 {
+		t.Fatalf("expected the live request to reach the backend, got %d backend queries", backendQueries)
+	}
+	if rec.Msg == nil || rec.Msg.Rcode != dns.RcodeSuccess || len(rec.Msg.Answer) == 0 {
+		t.Fatalf("expected a healthy answer, got %v", rec.Msg)
 	}
 }
 
@@ -1231,7 +1418,7 @@ func TestCacheWildcardMetadata(t *testing.T) {
 	if c.pcache.Len() != 1 {
 		t.Errorf("Msg should have been cached")
 	}
-	_, k := key(qname, w.Msg, response.NoError, state.Do(), state.Req.CheckingDisabled)
+	_, k := key(qname, w.Msg, response.NoError, state.Req.CheckingDisabled)
 	i, _ := c.pcache.Get(k)
 	if i.wildcard != wildcard {
 		t.Errorf("expected wildcard response to enter cache with cache item's wildcard = %q, got %q", wildcard, i.wildcard)
@@ -1314,7 +1501,7 @@ func TestCacheSeparation(t *testing.T) {
 			},
 		},
 		{
-			name: "DO bit should be unique",
+			name: "DO query cannot use an unsigned acquisition",
 			initial: test.Case{
 				Qname: "example.org.",
 				Qtype: dns.TypeA,
@@ -1388,10 +1575,11 @@ func TestCacheSeparation(t *testing.T) {
 			state := request.Request{W: &test.ResponseWriter{}, Req: m}
 
 			mt, _ := response.Typify(m, utc)
-			valid, k := key(state.Name(), m, mt, state.Do(), state.Req.CheckingDisabled)
+			valid, k := key(state.Name(), m, mt, state.Req.CheckingDisabled)
 
 			if valid {
 				// Insert cache entry
+				crr.state = state
 				crr.set(m, k, mt, c.pttl)
 			}
 
@@ -1443,7 +1631,7 @@ func TestServfailDoesNotShadowPositiveCache(t *testing.T) {
 	posMsg.Response = true
 	posMsg.Answer = []dns.RR{test.A("example.org. 120 IN A 127.0.0.53")}
 	posItem := newItem(posMsg, now.Add(-30*time.Second), 120*time.Second)
-	k := hash("example.org.", dns.TypeA, dns.ClassINET, false, false)
+	k := hash("example.org.", dns.TypeA, dns.ClassINET, false)
 	c.pcache.Add(k, posItem)
 
 	// Manually insert a SERVFAIL entry in ncache (stored just now, TTL 5s).
@@ -1478,7 +1666,7 @@ func TestPreferPositiveCachePolicy(t *testing.T) {
 	req := new(dns.Msg)
 	req.SetQuestion("example.org.", dns.TypeA)
 	state := request.Request{W: &test.ResponseWriter{}, Req: req}
-	k := hash(state.Name(), state.QType(), state.QClass(), state.Do(), state.Req.CheckingDisabled)
+	k := hash(state.Name(), state.QType(), state.QClass(), state.Req.CheckingDisabled)
 
 	positive := new(dns.Msg)
 	positive.SetReply(req)
@@ -1509,7 +1697,7 @@ func TestPreferPositiveRejectsNonAnswer(t *testing.T) {
 	req := new(dns.Msg)
 	req.SetQuestion("alias.example.org.", dns.TypeA)
 	state := request.Request{W: &test.ResponseWriter{}, Req: req}
-	k := hash(state.Name(), state.QType(), state.QClass(), state.Do(), state.Req.CheckingDisabled)
+	k := hash(state.Name(), state.QType(), state.QClass(), state.Req.CheckingDisabled)
 
 	incomplete := new(dns.Msg)
 	incomplete.SetReply(req)
@@ -1667,7 +1855,7 @@ func TestPreferPositiveDoesNotServeLKGOutsideStaleWindow(t *testing.T) {
 	req := new(dns.Msg)
 	req.SetQuestion("cached.org.", dns.TypeA)
 	state := request.Request{W: &test.ResponseWriter{}, Req: req}
-	k := hash(state.Name(), state.QType(), state.QClass(), state.Do(), state.Req.CheckingDisabled)
+	k := hash(state.Name(), state.QType(), state.QClass(), state.Req.CheckingDisabled)
 
 	positive := new(dns.Msg)
 	positive.SetReply(req)
@@ -2017,7 +2205,7 @@ func TestKeyEmptyQuestion(t *testing.T) {
 	m.Response = true
 	m.Rcode = dns.RcodeSuccess
 
-	if ok, _ := key("example.org.", m, response.NoError, false, false); ok {
+	if ok, _ := key("example.org.", m, response.NoError, false); ok {
 		t.Fatal("expected a response with an empty question section to be non-cacheable")
 	}
 }
