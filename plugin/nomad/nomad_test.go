@@ -61,10 +61,13 @@ func TestNomad(t *testing.T) {
 			},
 		},
 		{
-			Qname: "nonexistent.default.service.nomad.",
-			Qtype: dns.TypeA,
-			Rcode: dns.RcodeNameError,
-			Answer: []dns.RR{
+			// The SOA bounding an NXDOMAIN goes in the authority section,
+			// not the answer section.
+			Qname:  "nonexistent.default.service.nomad.",
+			Qtype:  dns.TypeA,
+			Rcode:  dns.RcodeNameError,
+			Answer: []dns.RR{},
+			Ns: []dns.RR{
 				test.SOA("nonexistent.default.service.nomad.	30	IN	SOA	ns1.nonexistent.default.service.nomad. hostmaster.service.nomad. 0 3600 600 86400 30"),
 			},
 		},
