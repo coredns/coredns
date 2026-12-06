@@ -445,10 +445,12 @@ func hasClosingDot(s string) bool {
 	return strings.HasSuffix(s, ".")
 }
 
-// getSubExprUsage returns the number of subexpressions used in s.
+// getSubExprUsage returns the number of capture groups referenced in s.
+// {0} is not counted: it expands to the entire match, not to a capture group,
+// so a replacement may use it with any matching pattern.
 func getSubExprUsage(s string) int {
 	subExprUsage := 0
-	for i := range 101 {
+	for i := 1; i <= 100; i++ {
 		if strings.Contains(s, "{"+strconv.Itoa(i)+"}") {
 			subExprUsage++
 		}
