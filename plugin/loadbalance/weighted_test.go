@@ -205,6 +205,10 @@ func TestPeriodicWeightUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Final check domains failed")
 	}
+
+	// non-positive reload interval must not panic time.NewTicker
+	weighted.reload = -10 * time.Millisecond
+	weighted.periodicWeightUpdate(make(chan bool))
 }
 
 // Fake random number generator for testing
