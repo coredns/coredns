@@ -90,9 +90,11 @@ func (g GeoIP) Metadata(ctx context.Context, state request.Request) context.Cont
 		if o := state.Req.IsEdns0(); o != nil {
 			for _, s := range o.Option {
 				if e, ok := s.(*dns.EDNS0_SUBNET); ok {
-					// e.Address is still a net.IP type
+					// e.Address is still a net.IP type. For an IPv4 subnet it holds the
+					// 16 byte IPv4-mapped form, which must be unmapped to look up the
+					// IPv4 address: an IPv4-only database rejects IPv6 addresses.
 					if addr, ok := netip.AddrFromSlice(e.Address); ok {
-						srcIP = addr
+						srcIP = addr.Unmap()
 					} else {
 						log.Debugf("Failed to parse EDNS0 subnet address %v", e.Address)
 					}
