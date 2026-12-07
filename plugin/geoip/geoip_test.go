@@ -181,7 +181,8 @@ func ipv4OnlyASNDB() []byte {
 	const nodeCount = 1
 	// A single node, both records point to the data at offset 0 of the data section.
 	ptr := byte(nodeCount + 16)
-	db := []byte{0, 0, ptr, 0, 0, ptr}
+	db := make([]byte, 0, 256)
+	db = append(db, 0, 0, ptr, 0, 0, ptr)
 	db = append(db, make([]byte, 16)...) // data section separator
 
 	db = append(db, 0xE1) // map, 1 entry
