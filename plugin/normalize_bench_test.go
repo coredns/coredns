@@ -30,6 +30,19 @@ func BenchmarkZoneMatches(b *testing.B) {
 	}
 }
 
+func BenchmarkZoneMatchesRoot(b *testing.B) {
+	zones := Zones{"."}
+	for _, n := range []int{4, 32} {
+		qname := benchQName(n)
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				zoneMatchSink = zones.Matches(qname)
+			}
+		})
+	}
+}
+
 func benchQName(extra int) string {
 	var b strings.Builder
 	for range extra {

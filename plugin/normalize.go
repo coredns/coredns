@@ -26,6 +26,7 @@ type Zones []string
 func (z Zones) Matches(qname string) (zone string) {
 	for _, zname := range z {
 		if subDomain(zname, qname) {
+			// We want the longest matching zone, otherwise we may end up in a parent
 			if len(zname) > len(zone) {
 				zone = zname
 			}
@@ -42,11 +43,11 @@ func (z Zones) Contains(qname string) bool {
 
 // subDomain reports whether child equals parent or is under it. Escaped names use miekg/dns.
 func subDomain(parent, child string) bool {
-	if strings.IndexByte(parent, '\\') >= 0 || strings.IndexByte(child, '\\') >= 0 {
-		return dns.IsSubDomain(parent, child)
-	}
 	if parent == "." {
 		return true
+	}
+	if strings.IndexByte(parent, '\\') >= 0 || strings.IndexByte(child, '\\') >= 0 {
+		return dns.IsSubDomain(parent, child)
 	}
 	if child == "." {
 		return false

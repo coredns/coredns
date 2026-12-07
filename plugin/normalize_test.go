@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -26,6 +27,16 @@ func TestZoneMatches(t *testing.T) {
 	}
 }
 
+func TestZoneContains(t *testing.T) {
+	zones := Zones([]string{"example.org."})
+	if !zones.Contains("www.example.org.") {
+		t.Errorf("Expected %v to contain %v", zones, "www.example.org.")
+	}
+	if zones.Contains("example.com.") {
+		t.Errorf("Expected %v not to contain %v", zones, "example.com.")
+	}
+}
+
 func TestZoneNormalize(t *testing.T) {
 	zones := Zones([]string{"example.org", "Example.ORG.", "example.org."})
 	expected := "example.org."
@@ -47,7 +58,9 @@ func TestSubDomainMatchesDNS(t *testing.T) {
 		"xn--nxasmq6b.example.", "123.example.",
 		"www.com.", "www.com", "b.", "a..b.", "a..b", ".com.", "org", "ORG",
 		"notcom", "com.example.", "example.com.",
+		"bar.example.org.", "AZ.", "az.", "[.", "{.",
 	}
+	names = slices.Grow(names, 40)
 	for i := range 40 {
 		names = append(names, strings.Repeat("ab.", i)+"example.org.")
 	}
