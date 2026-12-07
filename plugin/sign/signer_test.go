@@ -45,6 +45,38 @@ func TestSign(t *testing.T) {
 	}
 }
 
+func TestSignMultipleOrigins(t *testing.T) {
+	input := `sign testdata/db.miek.nl miek.nl example.org {
+		key file testdata/Kmiek.nl.+013+59725
+		directory testdata
+	}`
+	c := caddy.NewTestController("dns", input)
+	sign, err := parse(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sign.signers) != 2 {
+		t.Fatalf("Expected 2 signers, got %d", len(sign.signers))
+	}
+	for _, s := range sign.signers {
+		if x := s.keys[0].Public.Header().Name; x != s.origin {
+			t.Errorf("Expected DNSKEY owner name %s, got %s", s.origin, x)
+		}
+	}
+
+	z, err := sign.signers[0].Sign(time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	apex, _ := z.Search("miek.nl.")
+	if x := apex.Type(dns.TypeDNSKEY); len(x) != 1 {
+		t.Errorf("Expected %d DNSKEY record at %s, got %d", 1, "miek.nl.", len(x))
+	}
+	if x := apex.Type(dns.TypeCDNSKEY); len(x) != 1 {
+		t.Errorf("Expected %d CDNSKEY record at %s, got %d", 1, "miek.nl.", len(x))
+	}
+}
+
 func TestSignApexZone(t *testing.T) {
 	apex := `$TTL    30M
 $ORIGIN example.org.
