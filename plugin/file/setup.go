@@ -139,6 +139,9 @@ func fileParseWithParser(c *caddy.Controller, parse func(io.Reader, string, stri
 					return Zones{}, fall, errors.New("reload duration value is expected")
 				}
 				d, err := time.ParseDuration(t[0])
+				if d < 0 {
+					err = errors.New("invalid duration")
+				}
 				if err != nil {
 					return Zones{}, fall, plugin.Error("file", err)
 				}
