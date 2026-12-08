@@ -1,8 +1,10 @@
 package test
 
 import (
+	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -154,6 +156,80 @@ func TestAutoAXFR(t *testing.T) {
 
 	if l != 5 {
 		t.Fatalf("Expected response with %d RRs, got %d", 5, l)
+	}
+}
+
+func TestAutoNotifyOnlyNewZones(t *testing.T) {
+	t.Parallel()
+
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	notifies := map[string]int{}
+	secondary := &dns.Server{PacketConn: pc, Handler: dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
+		if r.Opcode == dns.OpcodeNotify && len(r.Question) == 1 {
+			mu.Lock()
+			notifies[r.Question[0].Name]++
+			mu.Unlock()
+		}
+		w.WriteMsg(new(dns.Msg).SetReply(r))
+	})}
+	go secondary.ActivateAndServe()
+	defer secondary.Shutdown()
+
+	count := func(zone string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return notifies[zone]
+	}
+	waitFor := func(zone string) {
+		for start := time.Now(); time.Since(start) < 5*time.Second; {
+			if count(zone) > 0 {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("Expected a NOTIFY for %s, got none", zone)
+	}
+
+	tmpdir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tmpdir, "db.example.org"), []byte(zoneContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	corefile := `org:0 {
+		auto {
+			directory ` + tmpdir + ` db\.(.*) {1}
+			reload 0.01s
+		}
+		transfer {
+			to ` + pc.LocalAddr().String() + `
+		}
+	}`
+
+	i, err := CoreDNSServer(corefile)
+	if err != nil {
+		t.Fatalf("Could not get CoreDNS serving instance: %s", err)
+	}
+	defer i.Stop()
+
+	waitFor("example.org.")
+
+	// Add another zone, only that zone should be notified.
+	if err := os.WriteFile(filepath.Join(tmpdir, "db.example2.org"), []byte(zoneContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+	waitFor("example2.org.")
+
+	// Give the directory scanner plenty of reload intervals; unchanged zones must not be notified again.
+	time.Sleep(300 * time.Millisecond)
+
+	for _, zone := range []string{"example.org.", "example2.org."} {
+		if n := count(zone); n != 1 {
+			t.Errorf("Expected 1 NOTIFY for %s, got %d", zone, n)
+		}
 	}
 }
 

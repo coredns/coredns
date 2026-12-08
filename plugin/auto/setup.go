@@ -43,11 +43,7 @@ func setup(c *caddy.Controller) error {
 	walkChan := make(chan bool)
 
 	c.OnStartup(func() error {
-		err := a.Walk()
-		if err != nil {
-			return err
-		}
-		if err := a.Notify(); err != nil {
+		if err := a.notify(a.walk()); err != nil {
 			log.Warning(err)
 		}
 		if a.ReloadInterval == 0 {
@@ -61,8 +57,9 @@ func setup(c *caddy.Controller) error {
 				case <-walkChan:
 					return
 				case <-ticker.C:
-					a.Walk()
-					if err := a.Notify(); err != nil {
+					// Only notify for zones that were just inserted, changes to already
+					// loaded zones are notified by their own reload goroutine.
+					if err := a.notify(a.walk()); err != nil {
 						log.Warning(err)
 					}
 				}
