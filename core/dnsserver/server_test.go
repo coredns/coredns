@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/coredns/caddy"
 	"github.com/coredns/coredns/plugin"
 	"github.com/coredns/coredns/plugin/pkg/log"
 	"github.com/coredns/coredns/plugin/test"
@@ -118,6 +120,119 @@ func TestNewServer(t *testing.T) {
 	_, err = NewServerQUIC("127.0.0.1:53", []*Config{testConfig("quic", testPlugin{})})
 	if err != nil {
 		t.Errorf("Expected no error for NewServerQUIC, got %s", err)
+	}
+}
+
+func TestOnNewServer(t *testing.T) {
+	oldDirectives, oldCaddyQuiet, oldDNSQuiet := Directives, caddy.Quiet, Quiet
+	t.Cleanup(func() {
+		Directives, caddy.Quiet, Quiet = oldDirectives, oldCaddyQuiet, oldDNSQuiet
+	})
+	if err := SetDirectives([]string{"test_onnewserver"}); err != nil {
+		t.Fatalf("Got SetDirectives()=%v", err)
+	}
+
+	var callCount int // reset by each subtest
+	plugin.Register("test_onnewserver", func(c *caddy.Controller) error {
+		cfg := GetConfig(c)
+		cfg.OnNewServer(func(*Server) error {
+			callCount++
+			return nil
+		})
+		c.Next()
+		c.NextArg()
+		cfg.NumSockets, _ = strconv.Atoi(c.Val())
+		return nil
+	})
+
+	tcs := []struct {
+		name   string
+		config string
+		want   int
+	}{
+		{
+			"server",
+			`
+			test.:8053 {
+				test_onnewserver 1
+			}
+			`,
+			1,
+		},
+		{
+			"server multisocket",
+			`
+			test.:0 {
+				test_onnewserver 5
+			}
+			`,
+			5,
+		},
+		{
+			"server multizone",
+			`
+			a.test.:8053 b.test.:8053 {
+				test_onnewserver 1
+			}
+			`,
+			1,
+		},
+		{
+			"server multizone multiblock",
+			`
+			a.test.:8053 {
+				test_onnewserver 1
+			}
+			b.test.:8053 {
+				test_onnewserver 1
+			}
+			`,
+			2,
+		},
+		{
+			"multiserver",
+			`
+			a.test.:8053 b.test.:8153 {
+				test_onnewserver 1
+			}
+			`,
+			2,
+		},
+		{
+			"multiserver multizone",
+			`
+			a.test.:8053 {
+				test_onnewserver 1
+			}
+			b.test.:8153 {
+				test_onnewserver 1
+			}
+			`,
+			2,
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(func() {
+				callCount = 0
+			})
+			input := caddy.CaddyfileInput{
+				Filepath:       "Testfile",
+				ServerTypeName: "dns",
+				Contents:       []byte(tc.config),
+			}
+			inst, err := caddy.Start(input)
+			t.Cleanup(func() {
+				inst.Stop()
+				inst.ShutdownCallbacks()
+			})
+			if err != nil {
+				t.Fatalf("Got caddy.Start()=%v", err)
+			}
+			if callCount != tc.want {
+				t.Errorf("Got callCount=%v, want %v", callCount, tc.want)
+			}
+		})
 	}
 }
 
