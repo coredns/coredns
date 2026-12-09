@@ -119,7 +119,7 @@ func parseEam(c *caddy.Controller) (map[int]net.IP, error) {
 	}
 
 	if pref0.To4() == nil {
-		return nil, c.Errf("invalid IPv4 address: %q", pref0)
+		return nil, c.Errf("invalid IPv4 address: %q", args[0])
 	}
 
 	pref1 := net.ParseIP(args[1])
@@ -128,7 +128,7 @@ func parseEam(c *caddy.Controller) (map[int]net.IP, error) {
 	}
 
 	if pref1.To4() != nil {
-		return nil, c.Errf("invalid IPv6 address: %q", pref1)
+		return nil, c.Errf("invalid IPv6 address: %q", args[1])
 	}
 
 	pref := make(map[int]net.IP)
