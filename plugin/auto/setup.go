@@ -41,11 +41,18 @@ func setup(c *caddy.Controller) error {
 	})
 
 	walkChan := make(chan bool)
+	startup := startupNotifiesForController(c)
+	registerEventHook()
 
 	c.OnStartup(func() error {
-		if err := a.notify(a.walk()); err != nil {
-			log.Warning(err)
-		}
+		// Load the zones before serving, but only notify once the servers are listening, otherwise
+		// a secondary can get connection refused when it queries us for the new serial.
+		added := a.walk()
+		startup.add(func() {
+			if err := a.notify(added); err != nil {
+				log.Warning(err)
+			}
+		})
 		if a.ReloadInterval == 0 {
 			return nil
 		}
@@ -70,11 +77,13 @@ func setup(c *caddy.Controller) error {
 
 	c.OnShutdown(func() error {
 		close(walkChan)
+		// Hold the Zones lock like Remove does, not the zone's own lock: the zone's reload
+		// goroutine may be waiting for that lock and would never receive the shutdown.
+		a.Lock()
 		for _, z := range a.Z {
-			z.Lock()
 			z.OnShutdown()
-			z.Unlock()
 		}
+		a.Unlock()
 		return nil
 	})
 

@@ -1,6 +1,7 @@
 package test
 
 import (
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -213,7 +214,8 @@ func TestAutoNotifyOnlyNewZones(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Could not get CoreDNS serving instance: %s", err)
 	}
-	defer i.Stop()
+	// Stop does not run the shutdown callbacks, which stop the directory scanner.
+	t.Cleanup(func() { i.Stop(); i.ShutdownCallbacks() })
 
 	waitFor("example.org.")
 
@@ -230,6 +232,77 @@ func TestAutoNotifyOnlyNewZones(t *testing.T) {
 		if n := count(zone); n != 1 {
 			t.Errorf("Expected 1 NOTIFY for %s, got %d", zone, n)
 		}
+	}
+}
+
+// A secondary that is notified at startup must be able to query the new instance right away.
+func TestAutoStartupNotifyAfterListening(t *testing.T) {
+	// Not parallel: the port picked below must not be handed to another test's server in the meantime.
+
+	// Pick a port for the primary up front, the secondary has to query it while CoreDNS starts.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	primary := l.Addr().String()
+	_, port, _ := net.SplitHostPort(primary)
+	l.Close()
+
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	serials := make(chan string, 10)
+	secondary := &dns.Server{PacketConn: pc, Handler: dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
+		if r.Opcode == dns.OpcodeNotify && len(r.Question) == 1 {
+			// Like a real secondary, ask the primary for the SOA before answering the NOTIFY.
+			m := new(dns.Msg)
+			m.SetQuestion(r.Question[0].Name, dns.TypeSOA)
+			c := &dns.Client{Net: "tcp", Timeout: time.Second}
+			resp, _, err := c.Exchange(m, primary)
+			switch {
+			case err != nil:
+				serials <- err.Error()
+			case len(resp.Answer) != 1:
+				serials <- fmt.Sprintf("%d SOA records", len(resp.Answer))
+			default:
+				serials <- fmt.Sprint(resp.Answer[0].(*dns.SOA).Serial)
+			}
+		}
+		w.WriteMsg(new(dns.Msg).SetReply(r))
+	})}
+	go secondary.ActivateAndServe()
+	defer secondary.Shutdown()
+
+	tmpdir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tmpdir, "db.example.org"), []byte(zoneContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	corefile := `org:` + port + ` {
+		bind 127.0.0.1
+		auto {
+			directory ` + tmpdir + ` db\.(.*) {1}
+			reload 0
+		}
+		transfer {
+			to ` + pc.LocalAddr().String() + `
+		}
+	}`
+
+	i, err := CoreDNSServer(corefile)
+	if err != nil {
+		t.Fatalf("Could not get CoreDNS serving instance: %s", err)
+	}
+	t.Cleanup(func() { i.Stop(); i.ShutdownCallbacks() })
+
+	select {
+	case got := <-serials:
+		if got != "2016082534" {
+			t.Errorf("Expected the secondary to see serial 2016082534 after the startup NOTIFY, got %s", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Expected a NOTIFY at startup, got none")
 	}
 }
 
