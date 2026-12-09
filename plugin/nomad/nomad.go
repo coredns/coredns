@@ -127,7 +127,9 @@ func addServiceResponses(m *dns.Msg, svcRegistrations []*api.ServiceRegistration
 	for _, s := range svcRegistrations {
 		addr := net.ParseIP(s.Address)
 		if addr == nil {
-			return fmt.Errorf("error parsing IP address")
+			// One bad registration must not hide the healthy ones.
+			log.Warningf("Skipping %q registration with non-IP address %q", s.ServiceName, s.Address)
+			continue
 		}
 
 		switch qtype {
