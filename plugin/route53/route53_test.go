@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -290,6 +291,59 @@ func TestMaybeUnescape(t *testing.T) {
 		}
 		if tc.want != got {
 			t.Errorf("Test %d: Expected unescaped: `%s', but got: `%s'", ti, tc.want, got)
+		}
+	}
+}
+
+// pagedRoute53 returns one record per page and counts the list requests.
+type pagedRoute53 struct {
+	fakeRoute53
+	names []string
+	calls int
+}
+
+func (p *pagedRoute53) ListResourceRecordSets(_ context.Context, in *route53.ListResourceRecordSetsInput, _ ...func(*route53.Options)) (*route53.ListResourceRecordSetsOutput, error) {
+	p.calls++
+	i := 0
+	if in.StartRecordName != nil {
+		i = slices.Index(p.names, aws.ToString(in.StartRecordName))
+	}
+	out := &route53.ListResourceRecordSetsOutput{
+		ResourceRecordSets: []types.ResourceRecordSet{{
+			Name:            aws.String(p.names[i]),
+			Type:            types.RRTypeA,
+			TTL:             aws.Int64(300),
+			ResourceRecords: []types.ResourceRecord{{Value: aws.String("1.2.3.4")}},
+		}},
+	}
+	if i+1 < len(p.names) {
+		out.IsTruncated = true
+		out.NextRecordName = aws.String(p.names[i+1])
+		out.NextRecordType = types.RRTypeA
+	}
+	return out, nil
+}
+
+func TestUpdateZonesListsEachPageOnce(t *testing.T) {
+	for _, names := range [][]string{
+		{"a.example.org."},
+		{"a.example.org.", "b.example.org.", "c.example.org."},
+	} {
+		client := &pagedRoute53{names: names}
+		r, err := New(t.Context(), client, map[string][]string{"example.org.": {"1234567890"}}, time.Minute)
+		if err != nil {
+			t.Fatalf("Failed to create route53: %v", err)
+		}
+		if err := r.updateZones(t.Context()); err != nil {
+			t.Fatalf("Failed to update zones: %v", err)
+		}
+		if client.calls != len(names) {
+			t.Errorf("Expected %d list requests for %d pages, got %d", len(names), len(names), client.calls)
+		}
+		for _, name := range names {
+			if _, ok := r.zones["example.org."][0].z.Search(name); !ok {
+				t.Errorf("Expected %s to be in the zone", name)
+			}
 		}
 	}
 }
