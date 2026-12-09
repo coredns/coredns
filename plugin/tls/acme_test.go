@@ -125,6 +125,8 @@ func TestParseACMETLSErrors(t *testing.T) {
 		{"invalid wildcard", "tls {\nacme *.*.example\n}", "invalid ACME domain"},
 		{"missing CA root", "tls {\nacme dns.example\nca_root missing.pem\n}", "reading ACME CA root"},
 		{"duplicate option", "tls {\nacme dns.example\nacme other.example\n}", "only be specified once"},
+		{"missing DNS provider", "tls {\nacme dns.example\ndns_provider\n}", "Wrong argument"},
+		{"unavailable DNS provider", "tls {\nacme dns.example\ndns_provider missing\n}", "not registered in this build"},
 		{"unknown option", "tls {\nacme dns.example\nprovider example\n}", "unknown ACME option"},
 	}
 	for _, tc := range tests {

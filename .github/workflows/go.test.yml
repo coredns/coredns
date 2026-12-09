@@ -150,6 +150,9 @@ jobs:
         shell: bash
         run: ( cd plugin; go test -race ./... )
 
+      - name: Test optional DigitalOcean ACME provider
+        run: go test -race -tags=acme_digitalocean ./plugin/tls -run '^TestACMEDigitalOcean$'
+
   test-etcd:
     name: Test etcd support and plugin
     runs-on: ubuntu-latest
