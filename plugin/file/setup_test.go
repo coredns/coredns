@@ -114,6 +114,14 @@ func TestFileParse(t *testing.T) {
 			Zones{},
 			fall.Zero,
 		},
+		{
+			`file ` + zoneFileName3 + ` example.net. {
+				reload -1s
+			}`,
+			true,
+			Zones{},
+			fall.Zero,
+		},
 	}
 
 	for i, test := range tests {
