@@ -275,6 +275,7 @@ func (z *Zone) Lookup(ctx context.Context, state request.Request, qname string) 
 			// wildcard denial
 			wildcard := "*." + ce.Name()
 			if ss, found := tr.Prev(wildcard); found {
+				ss = z.nsecOwner(tr, ss)
 				// Only add this nsec if it is different than the one already added
 				if ss.Name() != deny.Name() {
 					nsec := typeFromElem(ss, dns.TypeNSEC, do)
