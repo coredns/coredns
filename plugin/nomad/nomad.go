@@ -25,11 +25,12 @@ var (
 type Nomad struct {
 	Next plugin.Handler
 
-	ttl     uint32
-	Zone    string
-	clients []*api.Client
-	current int
-	filter  string
+	ttl       uint32
+	Zone      string
+	clients   []*api.Client
+	current   int
+	filter    string
+	namespace string
 }
 
 func (n *Nomad) Name() string {
@@ -46,6 +47,14 @@ func (n Nomad) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (
 	namespace, serviceName, err := extractNamespaceAndService(qname)
 	if err != nil {
 		return plugin.NextOrFailure(n.Name(), n.Next, ctx, w, r)
+	}
+
+	// A configured namespace scopes this plugin instance to that namespace, taking
+	// precedence over whatever namespace the query name encodes. Query names must
+	// still carry a namespace segment (the zone format requires it), but it's
+	// otherwise ignored once a namespace is configured.
+	if n.namespace != "" {
+		namespace = n.namespace
 	}
 
 	m, header := initializeMessage(state, n.ttl)
@@ -118,7 +127,9 @@ func addServiceResponses(m *dns.Msg, svcRegistrations []*api.ServiceRegistration
 	for _, s := range svcRegistrations {
 		addr := net.ParseIP(s.Address)
 		if addr == nil {
-			return fmt.Errorf("error parsing IP address")
+			// One bad registration must not hide the healthy ones.
+			log.Warningf("Skipping %q registration with non-IP address %q", s.ServiceName, s.Address)
+			continue
 		}
 
 		switch qtype {
@@ -138,8 +149,8 @@ func addServiceResponses(m *dns.Msg, svcRegistrations []*api.ServiceRegistration
 				return err
 			}
 		default:
-			m.Rcode = dns.RcodeNotImplemented
-			return fmt.Errorf("query type not implemented")
+			// The name exists, there are just no records of this type: NODATA.
+			return nil
 		}
 	}
 	return nil

@@ -75,6 +75,14 @@ func TestNomad(t *testing.T) {
 			Answer: []dns.RR{test.SRV("example.default.service.nomad.	30	IN	SRV	10 10 23202 example.default.service.nomad.")},
 			Extra:  []dns.RR{test.A("example.default.service.nomad.  30       IN      A       1.2.3.4")},
 		},
+		{
+			// The service exists, so a type the plugin does not serve must
+			// get NODATA, not NXDOMAIN.
+			Qname:  "example.default.service.nomad.",
+			Qtype:  dns.TypeTXT,
+			Rcode:  dns.RcodeSuccess,
+			Answer: []dns.RR{},
+		},
 	}
 
 	ctx := context.Background()
@@ -180,6 +188,151 @@ func TestNomad(t *testing.T) {
 	}
 
 	runTests(ctx, t, &demoNomad, cases)
+}
+
+// TestNomadConfiguredNamespaceOverridesQuery is a request-level regression test for the
+// configured `namespace` directive: it must override the namespace segment carried in
+// the query name, and must leave existing per-query behavior untouched when unset.
+func TestNomadConfiguredNamespaceOverridesQuery(t *testing.T) {
+	var gotNamespace string
+	nomadServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/service/example":
+			gotNamespace = r.URL.Query().Get("namespace")
+			w.Write([]byte(`[{"Address":"1.2.3.4","Namespace":"` + gotNamespace + `","Port":23202,"ServiceName":"example"}]`))
+		case "/v1/agent/self":
+			w.Write([]byte(`{"Member":{"Name":"foobar"}}`))
+		}
+	}))
+	defer nomadServer.Close()
+
+	cfg := nomad.DefaultConfig()
+	cfg.Address = nomadServer.URL
+	client, err := nomad.NewClient(cfg)
+	if err != nil {
+		t.Fatalf("Failed to create Nomad client: %v", err)
+	}
+
+	qname := "example.development.service.nomad."
+
+	t.Run("configured_namespace_overrides_query", func(t *testing.T) {
+		n := &Nomad{
+			Next:      test.ErrorHandler(),
+			ttl:       uint32(defaultTTL),
+			Zone:      "service.nomad",
+			clients:   []*nomad.Client{client},
+			namespace: "production",
+		}
+
+		w := dnstest.NewRecorder(&test.ResponseWriter{})
+		req := new(dns.Msg)
+		req.SetQuestion(qname, dns.TypeA)
+
+		if _, err := n.ServeDNS(context.Background(), w, req); err != nil {
+			t.Fatalf("ServeDNS returned error: %v", err)
+		}
+		if gotNamespace != "production" {
+			t.Errorf("expected configured namespace %q to be sent, got %q", "production", gotNamespace)
+		}
+	})
+
+	t.Run("omitted_namespace_preserves_query_namespace", func(t *testing.T) {
+		n := &Nomad{
+			Next:    test.ErrorHandler(),
+			ttl:     uint32(defaultTTL),
+			Zone:    "service.nomad",
+			clients: []*nomad.Client{client},
+		}
+
+		w := dnstest.NewRecorder(&test.ResponseWriter{})
+		req := new(dns.Msg)
+		req.SetQuestion(qname, dns.TypeA)
+
+		if _, err := n.ServeDNS(context.Background(), w, req); err != nil {
+			t.Fatalf("ServeDNS returned error: %v", err)
+		}
+		if gotNamespace != "development" {
+			t.Errorf("expected query namespace %q to be sent, got %q", "development", gotNamespace)
+		}
+	})
+}
+
+// TestNomadSkipsNonIPAddress checks that a registration whose address is not an IP,
+// such as a hostname set as the service address in the job, does not hide the other
+// instances of the service.
+func TestNomadSkipsNonIPAddress(t *testing.T) {
+	nomadServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/service/mixed":
+			w.Write([]byte(`[{"Address":"web.example.com","Namespace":"default","Port":80,"ServiceName":"mixed"},` +
+				`{"Address":"1.2.3.4","Namespace":"default","Port":23202,"ServiceName":"mixed"}]`))
+		case "/v1/agent/self":
+			w.Write([]byte(`{"Member":{"Name":"foobar"}}`))
+		}
+	}))
+	defer nomadServer.Close()
+
+	cfg := nomad.DefaultConfig()
+	cfg.Address = nomadServer.URL
+	client, err := nomad.NewClient(cfg)
+	if err != nil {
+		t.Fatalf("Failed to create Nomad client: %v", err)
+	}
+
+	n := &Nomad{
+		Next:    test.ErrorHandler(),
+		ttl:     uint32(defaultTTL),
+		Zone:    "service.nomad",
+		clients: []*nomad.Client{client},
+	}
+	qname := "mixed.default.service.nomad."
+
+	query := func(t *testing.T, qtype uint16) *dns.Msg {
+		t.Helper()
+		w := dnstest.NewRecorder(&test.ResponseWriter{})
+		req := new(dns.Msg)
+		req.SetQuestion(qname, qtype)
+		_, err := n.ServeDNS(context.Background(), w, req)
+		if w.Msg == nil {
+			t.Fatalf("no response written (ServeDNS error: %v)", err)
+		}
+		if w.Msg.Rcode != dns.RcodeSuccess {
+			t.Fatalf("expected rcode %s, got %s (ServeDNS error: %v)",
+				dns.RcodeToString[dns.RcodeSuccess], dns.RcodeToString[w.Msg.Rcode], err)
+		}
+		if err != nil {
+			t.Fatalf("ServeDNS returned error: %v", err)
+		}
+		return w.Msg
+	}
+
+	t.Run("A", func(t *testing.T) {
+		m := query(t, dns.TypeA)
+		if len(m.Answer) != 1 {
+			t.Fatalf("expected 1 answer, got %d: %v", len(m.Answer), m.Answer)
+		}
+		a, ok := m.Answer[0].(*dns.A)
+		if !ok || a.A.String() != "1.2.3.4" {
+			t.Errorf("expected A 1.2.3.4, got %v", m.Answer[0])
+		}
+	})
+
+	t.Run("SRV", func(t *testing.T) {
+		m := query(t, dns.TypeSRV)
+		if len(m.Answer) != 1 {
+			t.Fatalf("expected 1 answer, got %d: %v", len(m.Answer), m.Answer)
+		}
+		srv, ok := m.Answer[0].(*dns.SRV)
+		if !ok || srv.Port != 23202 {
+			t.Errorf("expected SRV on port 23202, got %v", m.Answer[0])
+		}
+		if len(m.Extra) != 1 {
+			t.Fatalf("expected 1 extra record, got %d: %v", len(m.Extra), m.Extra)
+		}
+		if a, ok := m.Extra[0].(*dns.A); !ok || a.A.String() != "1.2.3.4" {
+			t.Errorf("expected extra A 1.2.3.4, got %v", m.Extra[0])
+		}
+	})
 }
 
 func runTests(ctx context.Context, t *testing.T, n *Nomad, cases []test.Case) {

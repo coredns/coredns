@@ -260,9 +260,9 @@ func (h *Route53) updateZones(ctx context.Context) error {
 					HostedZoneId: aws.String(hostedZone.id),
 					MaxItems:     aws.Int32(1000),
 				}
-				complete := false
-				var out *route53.ListResourceRecordSetsOutput
-				for out, err = h.client.ListResourceRecordSets(ctx, in); !complete; out, err = h.client.ListResourceRecordSets(ctx, in) {
+				for {
+					var out *route53.ListResourceRecordSetsOutput
+					out, err = h.client.ListResourceRecordSets(ctx, in)
 					if err != nil {
 						err = fmt.Errorf("failed to list resource records for %v:%v from route53: %v", zName, hostedZone.id, err)
 						return
@@ -273,13 +273,12 @@ func (h *Route53) updateZones(ctx context.Context) error {
 							log.Warningf("Failed to process resource record set: %v", err)
 						}
 					}
-					if out.IsTruncated {
-						in.StartRecordName = out.NextRecordName
-						in.StartRecordType = out.NextRecordType
-						in.StartRecordIdentifier = out.NextRecordIdentifier
-					} else {
-						complete = true
+					if !out.IsTruncated {
+						break
 					}
+					in.StartRecordName = out.NextRecordName
+					in.StartRecordType = out.NextRecordType
+					in.StartRecordIdentifier = out.NextRecordIdentifier
 				}
 				h.zMu.Lock()
 				(*z[i]).z = newZ
