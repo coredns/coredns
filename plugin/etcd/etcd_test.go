@@ -194,3 +194,49 @@ func TestServeDNSCNAMEAndIPWithText(t *testing.T) {
 		})
 	})
 }
+
+func TestServeDNSMXGlueWithTargetStrip(t *testing.T) {
+	kv := &memoryKV{
+		data: map[string]string{
+			"/skydns/test/skydns/mail/a": `{"host":"10.0.0.1","mail":true,"targetstrip":1,"ttl":300}`,
+			"/skydns/test/skydns/mail/b": `{"host":"10.0.0.2","mail":true,"targetstrip":1,"ttl":300}`,
+		},
+	}
+
+	e := &Etcd{
+		Zones:      []string{"skydns.test."},
+		PathPrefix: "skydns",
+		Client:     &etcdcv3.Client{KV: kv},
+	}
+
+	m := new(dns.Msg)
+	m.SetQuestion("mail.skydns.test.", dns.TypeMX)
+	rec := dnstest.NewRecorder(&test.ResponseWriter{})
+	if _, err := e.ServeDNS(context.Background(), rec, m); err != nil {
+		t.Fatalf("ServeDNS returned error: %v", err)
+	}
+
+	resp := rec.Msg
+	var targets []string
+	for _, rr := range resp.Answer {
+		mx, ok := rr.(*dns.MX)
+		if !ok {
+			t.Fatalf("Expected an MX record, got %T", rr)
+		}
+		if !slices.Contains(targets, mx.Mx) {
+			targets = append(targets, mx.Mx)
+		}
+	}
+	if len(targets) != 1 || targets[0] != "mail.skydns.test." {
+		t.Fatalf("Expected the MX target to be mail.skydns.test., got %v", targets)
+	}
+
+	if len(resp.Extra) != 2 {
+		t.Fatalf("Expected 2 additional records, got %d", len(resp.Extra))
+	}
+	for _, rr := range resp.Extra {
+		if name := rr.Header().Name; !slices.Contains(targets, name) {
+			t.Errorf("Additional record is named %s, expected the MX target %s", name, targets[0])
+		}
+	}
+}
