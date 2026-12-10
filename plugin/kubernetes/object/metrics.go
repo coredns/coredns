@@ -4,12 +4,10 @@ import (
 	"time"
 
 	"github.com/coredns/coredns/plugin"
-	"github.com/coredns/coredns/plugin/pkg/log"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
-	api "k8s.io/api/core/v1"
-	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/cache"
 )
 
 var (
@@ -39,35 +37,50 @@ var (
 	DurationSinceFunc = time.Since
 )
 
-// EndpointLatencyRecorder records latency metric for endpoint objects
-type EndpointLatencyRecorder struct {
-	TT          time.Time
-	ServiceFunc func(meta.Object) []*Service
-	Services    []*Service
-}
-
-func (l *EndpointLatencyRecorder) init(o meta.Object) {
-	l.Services = l.ServiceFunc(o)
-	l.TT = time.Time{}
-	stringVal, ok := o.GetAnnotations()[api.EndpointsLastChangeTriggerTime]
-	if ok {
-		tt, err := time.Parse(time.RFC3339Nano, stringVal)
-		if err != nil {
-			log.Warningf("DnsProgrammingLatency cannot be calculated for Endpoints '%s/%s'; invalid %q annotation RFC3339 value of %q",
-				o.GetNamespace(), o.GetName(), api.EndpointsLastChangeTriggerTime, stringVal)
-			// In case of error val = time.Zero, which is ignored downstream.
-		}
-		l.TT = tt
+// LatencyHandler returns a cache.ResourceEventHandler that calls h and then
+// records the DNS programming latency of each added, updated or deleted
+// *Endpoints or *MultiClusterEndpoints, once it is in the informer's cache.
+// services returns the Services with the given index key.
+func LatencyHandler(h cache.ResourceEventHandler, services func(key string) []*Service) cache.ResourceEventHandler {
+	return cache.ResourceEventHandlerDetailedFuncs{
+		AddFunc: func(obj any, isInInitialList bool) {
+			h.OnAdd(obj, isInInitialList)
+			recordLatency(obj, services)
+		},
+		UpdateFunc: func(oldObj, newObj any) {
+			h.OnUpdate(oldObj, newObj)
+			recordLatency(newObj, services)
+		},
+		DeleteFunc: func(obj any) {
+			h.OnDelete(obj)
+			// A tombstone's final state is unknown, so is not a *Endpoints: nothing is recorded.
+			recordLatency(obj, services)
+		},
 	}
 }
 
-func (l *EndpointLatencyRecorder) record() {
-	// Note: len(l.Services) != 1 can be a false negative if the service informer is lagging,
+func recordLatency(obj any, services func(key string) []*Service) {
+	var tt int64
+	var key string
+	switch e := obj.(type) {
+	case *Endpoints:
+		tt, key = e.LastChangeTriggerTime, e.Index
+	case *MultiClusterEndpoints:
+		tt, key = e.LastChangeTriggerTime, e.ServiceIndex
+	}
+	if tt == 0 {
+		return
+	}
+	observe(time.Unix(0, tt), services(key))
+}
+
+func observe(tt time.Time, services []*Service) {
+	// Note: len(services) != 1 can be a false negative if the service informer is lagging,
 	// i.e. we may not see a recently created service. Given that services don't change very
 	// often (compared to much more frequent endpoint changes), cases when this method skips
 	// recording should be relatively rare. We intentionally accept this flaw to keep the
 	// solution simple.
-	if l.TT.IsZero() || len(l.Services) != 1 {
+	if len(services) != 1 {
 		return
 	}
 
@@ -76,9 +89,9 @@ func (l *EndpointLatencyRecorder) record() {
 	// For headless services this means the service has a selector ("headless_with_selector").
 	// For non-headless services the service kind is "cluster_ip".
 	serviceKind := "cluster_ip"
-	if l.Services[0].Headless() {
+	if services[0].Headless() {
 		serviceKind = "headless_with_selector"
 	}
 	DNSProgrammingLatency.WithLabelValues(serviceKind).
-		Observe(DurationSinceFunc(l.TT).Seconds())
+		Observe(DurationSinceFunc(tt).Seconds())
 }
