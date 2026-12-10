@@ -87,7 +87,7 @@ func TestEtcdStubAndProxyLookup(t *testing.T) {
 	var ctx = context.TODO()
 	for _, serv := range servicesStub { // adds example.{net,org} as stubs
 		set(ctx, t, etc, serv.Key, 0, serv)
-		defer delete(ctx, t, etc, serv.Key)
+		defer deleteKey(ctx, t, etc, serv.Key)
 	}
 
 	m := new(dns.Msg)
@@ -128,7 +128,7 @@ func set(ctx context.Context, t *testing.T, e *etcd.Etcd, k string, _ time.Durat
 }
 
 // Copied from plugin/etcd/setup_test.go
-func delete(ctx context.Context, t *testing.T, e *etcd.Etcd, k string) {
+func deleteKey(ctx context.Context, t *testing.T, e *etcd.Etcd, k string) {
 	t.Helper()
 
 	path, _ := msg.PathWithWildcard(k, e.PathPrefix)
