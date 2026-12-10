@@ -201,7 +201,28 @@ func TestReloadWatcher(t *testing.T) {
 	}
 
 	f.OnShutdown()
+	select {
+	case <-f.reloadStop:
+	default:
+		t.Error("Expected OnShutdown to stop the reload goroutine")
+	}
 	f.OnShutdown() // must not panic
+}
+
+func TestReloadDisabledWithFile(t *testing.T) {
+	resolv := filepath.Join(t.TempDir(), "resolv.conf")
+	writeResolvConf(t, resolv, "10.0.0.1")
+
+	fs, err := parseForward(caddy.NewTestController("dns", "forward . "+filepath.ToSlash(resolv)+"\n"))
+	if err != nil {
+		t.Fatalf("Unexpected error: %s", err)
+	}
+	f := fs[0]
+	f.OnStartup()
+	defer f.OnShutdown()
+	if f.reloadStop != nil {
+		t.Errorf("Expected no reload goroutine without the reload option")
+	}
 }
 
 func TestReloadWithoutFile(t *testing.T) {
