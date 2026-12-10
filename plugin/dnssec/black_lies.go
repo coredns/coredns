@@ -26,7 +26,7 @@ func (d Dnssec) nsec(state request.Request, mt response.Type, ttl, incep, expir 
 		nsec.NextDomain = "\\000." // If You want to play as root server
 	}
 	if state.Name() == state.Zone {
-		nsec.TypeBitMap = filter18(state.QType(), apexBitmap, mt)
+		nsec.TypeBitMap = filter(state.QType(), apexBitmap[:], mt)
 	} else if mt == response.Delegation || state.QType() == dns.TypeDS {
 		nsec.TypeBitMap = delegationBitmap[:]
 		if mt == response.Delegation {
@@ -35,7 +35,7 @@ func (d Dnssec) nsec(state request.Request, mt response.Type, ttl, incep, expir 
 			nsec.NextDomain = strings.Join(labels, ".") + "."
 		}
 	} else {
-		nsec.TypeBitMap = filter15(state.QType(), zoneBitmap, mt)
+		nsec.TypeBitMap = filter(state.QType(), zoneBitmap[:], mt)
 	}
 
 	sigs, err := d.sign([]dns.RR{nsec}, state.Zone, ttl, incep, expir, server)
@@ -46,34 +46,27 @@ func (d Dnssec) nsec(state request.Request, mt response.Type, ttl, incep, expir 
 	return append(sigs, nsec), nil
 }
 
-// The NSEC bit maps we return.
+// The NSEC type bit maps we return. The server does not know which types a name really has, so these list the
+// types a name may have. A validating resolver may answer "no data" from a cached NSEC for any type that is not
+// listed (RFC 8198), so a type that is missing here can be denied even though the backend serves it. Listing a
+// type the name does not have only makes the resolver ask. Keep the types in ascending numeric order.
 var (
 	delegationBitmap = [...]uint16{dns.TypeA, dns.TypeNS, dns.TypeHINFO, dns.TypeTXT, dns.TypeAAAA, dns.TypeLOC, dns.TypeSRV, dns.TypeCERT, dns.TypeSSHFP, dns.TypeRRSIG, dns.TypeNSEC, dns.TypeTLSA, dns.TypeHIP, dns.TypeOPENPGPKEY, dns.TypeSPF}
-	zoneBitmap       = [...]uint16{dns.TypeA, dns.TypeHINFO, dns.TypeMX, dns.TypeTXT, dns.TypeAAAA, dns.TypeLOC, dns.TypeSRV, dns.TypeCERT, dns.TypeSSHFP, dns.TypeRRSIG, dns.TypeNSEC, dns.TypeTLSA, dns.TypeHIP, dns.TypeOPENPGPKEY, dns.TypeSPF}
-	apexBitmap       = [...]uint16{dns.TypeA, dns.TypeNS, dns.TypeSOA, dns.TypeHINFO, dns.TypeMX, dns.TypeTXT, dns.TypeAAAA, dns.TypeLOC, dns.TypeSRV, dns.TypeCERT, dns.TypeSSHFP, dns.TypeRRSIG, dns.TypeNSEC, dns.TypeDNSKEY, dns.TypeTLSA, dns.TypeHIP, dns.TypeOPENPGPKEY, dns.TypeSPF}
+	zoneBitmap       = [...]uint16{dns.TypeA, dns.TypePTR, dns.TypeHINFO, dns.TypeMX, dns.TypeTXT, dns.TypeAAAA, dns.TypeLOC, dns.TypeSRV, dns.TypeNAPTR, dns.TypeCERT, dns.TypeSSHFP, dns.TypeRRSIG, dns.TypeNSEC, dns.TypeTLSA, dns.TypeSMIMEA, dns.TypeHIP, dns.TypeOPENPGPKEY, dns.TypeSVCB, dns.TypeHTTPS, dns.TypeSPF, dns.TypeURI, dns.TypeCAA}
+	apexBitmap       = [...]uint16{dns.TypeA, dns.TypeNS, dns.TypeSOA, dns.TypePTR, dns.TypeHINFO, dns.TypeMX, dns.TypeTXT, dns.TypeAAAA, dns.TypeLOC, dns.TypeSRV, dns.TypeNAPTR, dns.TypeCERT, dns.TypeSSHFP, dns.TypeRRSIG, dns.TypeNSEC, dns.TypeDNSKEY, dns.TypeTLSA, dns.TypeSMIMEA, dns.TypeHIP, dns.TypeCDS, dns.TypeCDNSKEY, dns.TypeOPENPGPKEY, dns.TypeSVCB, dns.TypeHTTPS, dns.TypeSPF, dns.TypeURI, dns.TypeCAA}
 )
 
-// filter15 filters out t from bitmap (if it exists). If mt is not an NODATA response, just return the entire bitmap.
-func filter15(t uint16, bitmap [15]uint16, mt response.Type) []uint16 {
+// filter returns bitmap without t. If mt is not a NODATA or NXDOMAIN response, or t is NSEC, it returns the
+// entire bitmap.
+func filter(t uint16, bitmap []uint16, mt response.Type) []uint16 {
 	if mt != response.NoData && mt != response.NameError || t == dns.TypeNSEC {
-		return zoneBitmap[:]
+		return bitmap
 	}
-	for i := range bitmap {
-		if bitmap[i] == t {
-			return append(bitmap[:i], bitmap[i+1:]...)
+	out := make([]uint16, 0, len(bitmap))
+	for _, b := range bitmap {
+		if b != t {
+			out = append(out, b)
 		}
 	}
-	return zoneBitmap[:] // make a slice
-}
-
-func filter18(t uint16, bitmap [18]uint16, mt response.Type) []uint16 {
-	if mt != response.NoData && mt != response.NameError || t == dns.TypeNSEC {
-		return apexBitmap[:]
-	}
-	for i := range bitmap {
-		if bitmap[i] == t {
-			return append(bitmap[:i], bitmap[i+1:]...)
-		}
-	}
-	return apexBitmap[:] // make a slice
+	return out
 }
