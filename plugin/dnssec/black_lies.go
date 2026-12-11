@@ -35,7 +35,7 @@ func (d Dnssec) nsec(state request.Request, mt response.Type, ttl, incep, expir 
 			nsec.NextDomain = strings.Join(labels, ".") + "."
 		}
 	} else {
-		nsec.TypeBitMap = filter14(state.QType(), zoneBitmap, mt)
+		nsec.TypeBitMap = filter15(state.QType(), zoneBitmap, mt)
 	}
 
 	sigs, err := d.sign([]dns.RR{nsec}, state.Zone, ttl, incep, expir, server)
@@ -49,12 +49,12 @@ func (d Dnssec) nsec(state request.Request, mt response.Type, ttl, incep, expir 
 // The NSEC bit maps we return.
 var (
 	delegationBitmap = [...]uint16{dns.TypeA, dns.TypeNS, dns.TypeHINFO, dns.TypeTXT, dns.TypeAAAA, dns.TypeLOC, dns.TypeSRV, dns.TypeCERT, dns.TypeSSHFP, dns.TypeRRSIG, dns.TypeNSEC, dns.TypeTLSA, dns.TypeHIP, dns.TypeOPENPGPKEY, dns.TypeSPF}
-	zoneBitmap       = [...]uint16{dns.TypeA, dns.TypeHINFO, dns.TypeTXT, dns.TypeAAAA, dns.TypeLOC, dns.TypeSRV, dns.TypeCERT, dns.TypeSSHFP, dns.TypeRRSIG, dns.TypeNSEC, dns.TypeTLSA, dns.TypeHIP, dns.TypeOPENPGPKEY, dns.TypeSPF}
+	zoneBitmap       = [...]uint16{dns.TypeA, dns.TypeHINFO, dns.TypeMX, dns.TypeTXT, dns.TypeAAAA, dns.TypeLOC, dns.TypeSRV, dns.TypeCERT, dns.TypeSSHFP, dns.TypeRRSIG, dns.TypeNSEC, dns.TypeTLSA, dns.TypeHIP, dns.TypeOPENPGPKEY, dns.TypeSPF}
 	apexBitmap       = [...]uint16{dns.TypeA, dns.TypeNS, dns.TypeSOA, dns.TypeHINFO, dns.TypeMX, dns.TypeTXT, dns.TypeAAAA, dns.TypeLOC, dns.TypeSRV, dns.TypeCERT, dns.TypeSSHFP, dns.TypeRRSIG, dns.TypeNSEC, dns.TypeDNSKEY, dns.TypeTLSA, dns.TypeHIP, dns.TypeOPENPGPKEY, dns.TypeSPF}
 )
 
-// filter14 filters out t from bitmap (if it exists). If mt is not an NODATA response, just return the entire bitmap.
-func filter14(t uint16, bitmap [14]uint16, mt response.Type) []uint16 {
+// filter15 filters out t from bitmap (if it exists). If mt is not an NODATA response, just return the entire bitmap.
+func filter15(t uint16, bitmap [15]uint16, mt response.Type) []uint16 {
 	if mt != response.NoData && mt != response.NameError || t == dns.TypeNSEC {
 		return zoneBitmap[:]
 	}
