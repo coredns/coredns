@@ -12,6 +12,12 @@ import (
 
 // Walk will recursively walk of the file under l.directory and adds the one that match l.re.
 func (a Auto) Walk() error {
+	a.walk()
+	return nil
+}
+
+// walk does the work for Walk and returns the origins of the zones it newly inserted.
+func (a Auto) walk() []string {
 	// TODO(miek): should add something so that we don't stomp on each other.
 
 	// Resolve symlinks in the directory path so filepath.Walk will traverse it.
@@ -27,6 +33,7 @@ func (a Auto) Walk() error {
 		toDelete[n] = true
 	}
 	seen := make(map[string]string)
+	var added []string
 
 	filepath.Walk(dir, func(path string, info os.FileInfo, e error) error {
 		if e != nil {
@@ -79,6 +86,7 @@ func (a Auto) Walk() error {
 		}
 
 		log.Infof("Inserting zone `%s' from: %s", origin, path)
+		added = append(added, origin)
 
 		toDelete[origin] = false
 
@@ -99,7 +107,7 @@ func (a Auto) Walk() error {
 		log.Infof("Deleting zone `%s'", origin)
 	}
 
-	return nil
+	return added
 }
 
 // matches re to filename, if it is a match, the subexpression will be used to expand
