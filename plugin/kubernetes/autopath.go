@@ -1,6 +1,8 @@
 package kubernetes
 
 import (
+	"slices"
+
 	"github.com/coredns/coredns/plugin"
 	"github.com/coredns/coredns/plugin/kubernetes/object"
 	"github.com/coredns/coredns/request"
@@ -56,9 +58,27 @@ func (k *Kubernetes) podWithIP(ip string) *object.Pod {
 	if k.podMode != podModeVerified {
 		return nil
 	}
-	ps := k.APIConn.PodIndex(ip)
+	ps := ipOwners(k.APIConn.PodIndex(ip))
 	if len(ps) == 0 {
 		return nil
 	}
 	return ps[0]
+}
+
+// ipOwners returns the pods in ps, which all hold one IP, that own it: those
+// that are not terminating, or all of them if every one is. A terminating pod
+// keeps its IP until it is deleted, but a newer pod may already hold it.
+//
+// hostNetwork pods share their node's IP, so a terminating hostNetwork pod
+// stops owning it while any other pod on the node holding that IP is not
+// terminating.
+func ipOwners(ps []*object.Pod) []*object.Pod {
+	if !slices.ContainsFunc(ps, func(p *object.Pod) bool { return p.Terminating }) {
+		return ps
+	}
+	owners := slices.DeleteFunc(slices.Clone(ps), func(p *object.Pod) bool { return p.Terminating })
+	if len(owners) == 0 {
+		return ps
+	}
+	return owners
 }
