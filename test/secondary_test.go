@@ -2,6 +2,7 @@ package test
 
 import (
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -373,13 +374,19 @@ func TestSecondaryZoneNotify(t *testing.T) {
 	}
 	defer rm()
 
-	corefileMaster := `example.org:53553 {
+	// Each server names another's port, so pick free ports up front instead of
+	// letting the servers listen on :0.
+	masterPort := strconv.Itoa(freeTCPUDPPort(t))
+	secondaryPort := strconv.Itoa(freeTCPUDPPort(t))
+	svrPort := strconv.Itoa(freeTCPUDPPort(t))
+
+	corefileMaster := `example.org:` + masterPort + ` {
     bind 127.0.0.1
 	file ` + name + ` {
 		reload 0.01s
 	}
 	transfer {
-		to 127.0.0.1:53554
+		to 127.0.0.1:` + secondaryPort + `
 	}
 }`
 
@@ -389,13 +396,13 @@ func TestSecondaryZoneNotify(t *testing.T) {
 	}
 	defer master.Stop()
 
-	corefileSecondary := `example.org:53554 {
+	corefileSecondary := `example.org:` + secondaryPort + ` {
 		bind 127.0.0.1
 		secondary {
-			transfer from 127.0.0.1:53553 
+			transfer from 127.0.0.1:` + masterPort + `
 		}
 		transfer {
-			to 127.0.0.1:53555
+			to 127.0.0.1:` + svrPort + `
 		}
 	}`
 	secondary, _, _, err := CoreDNSServerAndPorts(corefileSecondary)
@@ -404,10 +411,10 @@ func TestSecondaryZoneNotify(t *testing.T) {
 	}
 	defer secondary.Stop()
 
-	corefile := `example.org:53555 {
+	corefile := `example.org:` + svrPort + ` {
         bind 127.0.0.1
 		secondary {
-			transfer from 127.0.0.1:53554
+			transfer from 127.0.0.1:` + secondaryPort + `
 		}
 	}`
 
