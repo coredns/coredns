@@ -250,8 +250,10 @@ func parseProxyProtocol(packet []byte) (*proxyproto.Header, []byte, error) {
 		return nil, nil, fmt.Errorf("unsupported Proxy Protocol version %d (only v2 supported for UDP)", header.Version)
 	}
 
-	_, _, ok := header.UDPAddrs()
-	if !ok {
+	// A LOCAL header carries no client address to use, and senders usually
+	// set its family to UNSPEC (dnsdist does this for its health checks), so
+	// only PROXY headers must describe a UDP connection.
+	if _, _, ok := header.UDPAddrs(); !ok && !header.Command.IsLocal() {
 		return nil, nil, fmt.Errorf("PROXY Protocol header is not UDP type (transport protocol: 0x%x)", header.TransportProtocol)
 	}
 
