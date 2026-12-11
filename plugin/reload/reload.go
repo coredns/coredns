@@ -11,8 +11,6 @@ import (
 
 	"github.com/coredns/caddy"
 	"github.com/coredns/caddy/caddyfile"
-
-	"github.com/prometheus/client_golang/prometheus"
 )
 
 const (
@@ -114,7 +112,6 @@ func hook(event caddy.EventName, info any) error {
 				}
 				s := sha512.Sum512(parsedCorefile)
 				if s != sha512sum {
-					reloadInfo.Delete(prometheus.Labels{"hash": "sha512", "value": hex.EncodeToString(sha512sum[:])})
 					// Let not try to restart with the same file, even though it is wrong.
 					sha512sum = s
 					// now lets consider that plugin will not be reload, unless appear in next config file
@@ -125,12 +122,14 @@ func hook(event caddy.EventName, info any) error {
 						return
 					}
 					_, err := instance.Restart(corefile)
-					reloadInfo.WithLabelValues("sha512", hex.EncodeToString(sha512sum[:])).Set(1)
 					if err != nil {
 						log.Errorf("Corefile changed but reload failed: %s", err)
 						failedCount.Add(1)
 						continue
 					}
+					// The previous series is not always the running hash, e.g. after a SIGUSR1 reload.
+					reloadInfo.Reset()
+					reloadInfo.WithLabelValues("sha512", hex.EncodeToString(sha512sum[:])).Set(1)
 					// we are done, if the plugin was not set used, then it is not.
 					if r.usage() == maybeUsed {
 						r.setUsage(unused)
