@@ -15,6 +15,7 @@ import (
 	"github.com/coredns/coredns/plugin/pkg/dnsutil"
 	clog "github.com/coredns/coredns/plugin/pkg/log"
 	cproxyproto "github.com/coredns/coredns/plugin/pkg/proxyproto"
+	"github.com/coredns/coredns/plugin/pkg/replaycache"
 	"github.com/coredns/coredns/plugin/pkg/reuseport"
 	"github.com/coredns/coredns/plugin/pkg/transport"
 
@@ -47,6 +48,14 @@ const (
 
 	// DefaultQUICMaxConnections is the default maximum number of concurrent connections.
 	DefaultQUICMaxConnections = 200
+
+	// DefaultQUICReplayCacheTTL is the window during which an identical 0-RTT
+	// early-data message from the same client address is treated as a replay.
+	DefaultQUICReplayCacheTTL = 30 * time.Second
+
+	// DefaultQUICReplayCacheSize bounds the number of entries in the 0-RTT
+	// replay cache.
+	DefaultQUICReplayCacheSize = 4096
 )
 
 // ServerQUIC represents an instance of a DNS-over-QUIC server.
@@ -55,11 +64,12 @@ type ServerQUIC struct {
 	listenAddr        net.Addr
 	tlsConfig         *tls.Config
 	quicConfig        *quic.Config
-	quicListener      *quic.Listener
+	quicListener      *quic.EarlyListener
 	maxStreams        int
 	streamProcessPool chan struct{}
 	maxConnections    int
 	connSem           chan struct{}
+	replayCache       *replaycache.Cache
 }
 
 // NewServerQUIC returns a new CoreDNS QUIC server and compiles all plugin in to it.
@@ -112,6 +122,7 @@ func NewServerQUIC(addr string, group []*Config) (*ServerQUIC, error) {
 		streamProcessPool: make(chan struct{}, streamProcessPoolSize),
 		maxConnections:    maxConnections,
 		connSem:           connSem,
+		replayCache:       replaycache.New(DefaultQUICReplayCacheTTL, DefaultQUICReplayCacheSize),
 	}, nil
 }
 
@@ -119,7 +130,7 @@ func NewServerQUIC(addr string, group []*Config) (*ServerQUIC, error) {
 func (s *ServerQUIC) ServePacket(p net.PacketConn) error {
 	s.m.Lock()
 	if s.quicListener == nil {
-		listener, err := quic.Listen(p, s.tlsConfig, s.quicConfig)
+		listener, err := quic.ListenEarly(p, s.tlsConfig, s.quicConfig)
 		if err != nil {
 			s.m.Unlock()
 			return err
@@ -247,6 +258,20 @@ func (s *ServerQUIC) serveQUICStream(stream *quic.Stream, conn *quic.Conn) {
 		return
 	}
 
+	// RFC 9250 §4.3.3 makes receiving a "replayable" transaction in 0-RTT data
+	// a protocol error, but quic-go does not expose the session identity
+	// needed to enforce single-use tickets (RFC 8446 §8). Mitigate with a
+	// best-effort replay cache instead: identical early data from the same
+	// client address within the window is dropped. RFC 9250 §4.5 makes
+	// QUERY/NOTIFY replayable, so this is not fatal for the client.
+	if s.replayed0RTT(conn.ConnectionState().Used0RTT, buf, conn.RemoteAddr().String()) {
+		clog.Debugf("suspected 0-RTT replay from %s, dropping stream", conn.RemoteAddr())
+		vars.QUICZeroRTTReplays.WithLabelValues(s.Addr).Inc()
+		stream.CancelWrite(quic.StreamErrorCode(DoQCodeNoError))
+
+		return
+	}
+
 	req, err := dnsutil.UnpackRequest(buf)
 	if err != nil {
 		clog.Debugf("unpacking quic packet: %s", err)
@@ -255,7 +280,7 @@ func (s *ServerQUIC) serveQUICStream(stream *quic.Stream, conn *quic.Conn) {
 		return
 	}
 
-	if !validRequest(req) {
+	if !validRequest(req, conn.ConnectionState().Used0RTT) {
 		// If a peer encounters such an error condition, it is considered a
 		// fatal error. It SHOULD forcibly abort the connection using QUIC's
 		// CONNECTION_CLOSE mechanism and SHOULD use the DoQ error code
@@ -290,6 +315,15 @@ func (s *ServerQUIC) serveQUICStream(stream *quic.Stream, conn *quic.Conn) {
 	s.countResponse(DoQCodeNoError)
 }
 
+// replayed0RTT reports whether buf is a suspected replay of 0-RTT early data
+// previously seen from remoteAddr within the replay window.
+func (s *ServerQUIC) replayed0RTT(used0RTT bool, buf []byte, remoteAddr string) bool {
+	if !used0RTT || s.replayCache == nil {
+		return false
+	}
+	return !s.replayCache.Add(replaycache.Key(buf, []byte(remoteAddr)), time.Now())
+}
+
 // ListenPacket implements caddy.UDPServer interface.
 func (s *ServerQUIC) ListenPacket() (net.PacketConn, error) {
 	p, err := reuseport.ListenPacket("udp", s.Addr[len(transport.QUIC+"://"):])
@@ -304,7 +338,7 @@ func (s *ServerQUIC) ListenPacket() (net.PacketConn, error) {
 	s.m.Lock()
 	defer s.m.Unlock()
 
-	s.quicListener, err = quic.Listen(p, s.tlsConfig, s.quicConfig)
+	s.quicListener, err = quic.ListenEarly(p, s.tlsConfig, s.quicConfig)
 	if err != nil {
 		return nil, err
 	}
@@ -362,8 +396,8 @@ func (s *ServerQUIC) closeQUICConn(conn *quic.Conn, code quic.ApplicationErrorCo
 }
 
 // validRequest checks for protocol errors in the unpacked DNS message.
-// See https://www.rfc-editor.org/info/rfc9250/#name-protocol-errors
-func validRequest(req *dns.Msg) (ok bool) {
+// See https://www.rfc-editor.org/rfc/rfc9250.html#name-protocol-errors
+func validRequest(req *dns.Msg, Used0RTT bool) (ok bool) {
 	// 1. a client or server receives a message with a non-zero Message ID.
 	if req.Id != 0 {
 		return false
@@ -381,7 +415,18 @@ func validRequest(req *dns.Msg) (ok bool) {
 		}
 	}
 
-	// 3. the client or server does not indicate the expected STREAM FIN after
+	// 3. check if 0RTT was used and if the opcode is either query or notify (RFC9250 section 4.5)
+	// To do: add more checks to prevent replay attacks, such as replay cache, and nonces:
+	// 		- https://martinuke0.github.io/posts/2026-05-27-implementing-tls-13-zero-round-trip-resumption-architecture-security-trade-offs-and-performance-patterns/
+	//      - https://martinuke0.github.io/posts/2026-06-02-mastering-tls-13-zero-round-trip-resumption-latency-optimization-security-trade-offs-and-real-world-implementation/
+	if Used0RTT {
+		if req.Opcode != dns.OpcodeQuery && req.Opcode != dns.OpcodeNotify {
+			clog.Debugf("Rejection: Opcode %d is not allowed in 0-RTT early data", req.Opcode)
+			return false
+		}
+	}
+
+	// 4. the client or server does not indicate the expected STREAM FIN after
 	// sending requests or responses.
 	//
 	// This is quite problematic to validate this case since this would imply
@@ -389,9 +434,10 @@ func validRequest(req *dns.Msg) (ok bool) {
 	// the message. So we're consciously ignoring this case in this
 	// implementation.
 
-	// 4. a server receives a "replayable" transaction in 0-RTT data
+	// 5. a server receives a "replayable" transaction in 0-RTT data
 	//
-	// The information necessary to validate this is not exposed by quic-go.
+	// The information necessary to validate this is not exposed by quic-go,
+	// so serveQUICStream mitigates with a best-effort replay cache instead.
 
 	return true
 }
