@@ -35,3 +35,30 @@ jobs:
         env:
           DOCKER_LOGIN: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKER_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
+
+  mirror-ghcr:
+    if: github.repository == 'coredns/coredns'
+    needs: docker-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install crane
+        run: |
+          GOBIN="$RUNNER_TEMP/mirror-tools" go install github.com/google/go-containerregistry/cmd/crane@v0.22.1
+          echo "$RUNNER_TEMP/mirror-tools" >> "$GITHUB_PATH"
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Mirror release and latest
+        env:
+          RELEASE: ${{ inputs.release || github.event.release.tag_name }}
+        run: python3 .github/mirror_images.py docker.io/coredns/coredns ghcr.io/coredns/coredns "$RELEASE"

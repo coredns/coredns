@@ -253,6 +253,11 @@ jobs:
       - name: Install dependencies
         run: sudo apt-get install make curl
 
+      - name: Test release image mirror with local registries
+        run: |
+          GOBIN="$RUNNER_TEMP/mirror-tools" go install github.com/google/go-containerregistry/cmd/crane@v0.22.1
+          PATH="$RUNNER_TEMP/mirror-tools:$PATH" python3 .github/test-image-mirror.py
+
       - name: Test Makefile.release release
         run: make GITHUB_ACCESS_TOKEN=x release -f Makefile.release
 
