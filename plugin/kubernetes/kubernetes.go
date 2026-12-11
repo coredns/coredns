@@ -199,7 +199,21 @@ func (k *Kubernetes) IsNameError(err error) bool {
 	return err == errNoItems || err == errNsNotExposed || err == errInvalidRequest
 }
 
+// getClientConfig returns the API client config, set up to use protobuf and
+// to identify CoreDNS in its User-Agent, whichever way the cluster is reached.
 func (k *Kubernetes) getClientConfig() (*rest.Config, error) {
+	cc, err := k.restConfig()
+	if err != nil {
+		return nil, err
+	}
+	cc.ContentType = "application/vnd.kubernetes.protobuf"
+	cc.UserAgent = fmt.Sprintf("%s/%s git_commit:%s (%s/%s/%s)", coremain.CoreName, coremain.CoreVersion, coremain.GitCommit, runtime.GOOS, runtime.GOARCH, runtime.Version())
+	return cc, nil
+}
+
+// restConfig returns the API client config from the kubeconfig, the
+// in-cluster environment or the endpoint and tls options.
+func (k *Kubernetes) restConfig() (*rest.Config, error) {
 	if k.ClientConfig != nil {
 		return k.ClientConfig.ClientConfig()
 	}
@@ -210,13 +224,7 @@ func (k *Kubernetes) getClientConfig() (*rest.Config, error) {
 
 	// Connect to API from in cluster
 	if len(k.APIServerList) == 0 {
-		cc, err := rest.InClusterConfig()
-		if err != nil {
-			return nil, err
-		}
-		cc.ContentType = "application/vnd.kubernetes.protobuf"
-		cc.UserAgent = fmt.Sprintf("%s/%s git_commit:%s (%s/%s/%s)", coremain.CoreName, coremain.CoreVersion, coremain.GitCommit, runtime.GOOS, runtime.GOARCH, runtime.Version())
-		return cc, err
+		return rest.InClusterConfig()
 	}
 
 	// Connect to API from out of cluster
@@ -237,13 +245,7 @@ func (k *Kubernetes) getClientConfig() (*rest.Config, error) {
 	overrides.AuthInfo = authinfo
 	clientConfig := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loadingRules, overrides)
 
-	cc, err := clientConfig.ClientConfig()
-	if err != nil {
-		return nil, err
-	}
-	cc.ContentType = "application/vnd.kubernetes.protobuf"
-	cc.UserAgent = fmt.Sprintf("%s/%s git_commit:%s (%s/%s/%s)", coremain.CoreName, coremain.CoreVersion, coremain.GitCommit, runtime.GOOS, runtime.GOARCH, runtime.Version())
-	return cc, err
+	return clientConfig.ClientConfig()
 }
 
 // InitKubeCache initializes a new Kubernetes cache.
