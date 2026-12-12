@@ -295,6 +295,27 @@ func TestRewriteNameRegexAnswer(t *testing.T) {
 	}
 }
 
+// TestRewriteNameRegexEntireMatch tests that {0}, which expands to the entire
+// match, can be used in the replacement of a regex name rule that has no
+// capture group of its own.
+func TestRewriteNameRegexEntireMatch(t *testing.T) {
+	rule, err := newNameRule("stop", "regex", `^.*\.example\.org\.$`, "{0}internal.")
+	if err != nil {
+		t.Fatalf("Expected the rule to be accepted, got error: %v", err)
+	}
+
+	m := new(dns.Msg)
+	m.SetQuestion("foo.example.org.", dns.TypeA)
+	state := request.Request{W: &test.ResponseWriter{}, Req: m}
+
+	if _, result := rule.Rewrite(t.Context(), state); result != RewriteDone {
+		t.Fatalf("Expected the rule to match, got %v", result)
+	}
+	if expected := "foo.example.org.internal."; m.Question[0].Name != expected {
+		t.Errorf("Expected the question name to be %q, got %q", expected, m.Question[0].Name)
+	}
+}
+
 func TestNewNameRule(t *testing.T) {
 	tests := []struct {
 		next         string
@@ -310,6 +331,9 @@ func TestNewNameRule(t *testing.T) {
 		{"stop", []string{"regex", "(.*).coredns.rocks", "10"}, false},
 		{"stop", []string{"regex", "(.*).coredns.rocks", "{1}.coredns.rocks"}, false},
 		{"stop", []string{"regex", "(.*).coredns.rocks", "{1}.{2}.coredns.rocks"}, true},
+		{"stop", []string{"regex", "(.*).coredns.rocks", "{0}.{1}.coredns.rocks"}, false},
+		{"stop", []string{"regex", "db[0-9]+.coredns.rocks", "{0}.internal.coredns.rocks"}, false},
+		{"stop", []string{"regex", "(.*).coredns.rocks", "{1}.coredns.maps", "answer", "name", "(.*).coredns.maps", "{0}.{1}.coredns.works"}, false},
 		{"stop", []string{"regex", "staging.mydomain.com", "aws-loadbalancer-id.us-east-1.elb.amazonaws.com"}, false},
 		{"stop", []string{"suffix", "staging.mydomain.com", "coredns.rock", "answer"}, true},
 		{"stop", []string{"suffix", "staging.mydomain.com", "coredns.rock", "answer", "name"}, true},
