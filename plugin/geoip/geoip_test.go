@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/coredns/coredns/plugin/metadata"
@@ -142,66 +140,45 @@ func testMetadata(t *testing.T, state request.Request, geoIP *GeoIP, label, expe
 	}
 }
 
-func TestMetadataSubnetIPv4OnlyDatabase(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "ipv4-only-asn.mmdb")
-	if err := os.WriteFile(dbPath, ipv4OnlyASNDB(), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	geoIP, err := newGeoIP(dbPath, true)
-	if err != nil {
-		t.Fatalf("unable to create geoIP plugin: %v", err)
-	}
-
-	state := request.Request{
-		Req: new(dns.Msg),
-		W:   &test.ResponseWriter{RemoteIP: "127.0.0.1"},
-	}
-	state.Req.SetEdns0(4096, false)
-	// Pack and unpack, so the option looks like one received from a client:
-	// an IPv4 subnet then carries its address in the 16 byte IPv4-mapped form.
-	o := state.Req.IsEdns0()
-	o.Option = append(o.Option, &dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 32, Address: net.ParseIP("81.2.69.142").To4()})
-	buf, err := state.Req.Pack()
-	if err != nil {
-		t.Fatal(err)
-	}
-	state.Req = new(dns.Msg)
-	if err := state.Req.Unpack(buf); err != nil {
-		t.Fatal(err)
+// TestMetadataSubnetIPv4 checks that an IPv4 address received through EDNS0
+// Client Subnet is looked up as native IPv4. The fixtures only hold a record
+// for the ECS address, so the test also fails if the resolver's IP is used.
+func TestMetadataSubnetIPv4(t *testing.T) {
+	tests := []struct {
+		name   string
+		dbPath string
+	}{
+		{"IPv4-only database", asnIPv4DBPath},
+		{"IPv6 database without IPv4 aliasing", asnIPv6NoAliasingDBPath},
 	}
 
-	testMetadata(t, state, geoIP, "geoip/asn/number", "12345")
-}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			geoIP, err := newGeoIP(tc.dbPath, true)
+			if err != nil {
+				t.Fatalf("unable to create geoIP plugin: %v", err)
+			}
 
-// ipv4OnlyASNDB returns a minimal ASN database with ip_version 4, mapping every
-// IPv4 address to AS12345.
-func ipv4OnlyASNDB() []byte {
-	str := func(s string) []byte { return append([]byte{0x40 | byte(len(s))}, s...) }
+			state := request.Request{
+				Req: new(dns.Msg),
+				W:   &test.ResponseWriter{RemoteIP: "127.0.0.1"},
+			}
+			state.Req.SetEdns0(4096, false)
+			// Pack and unpack, so the option looks like one received from a client:
+			// an IPv4 subnet then carries its address in the 16 byte IPv4-mapped form.
+			o := state.Req.IsEdns0()
+			o.Option = append(o.Option, &dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 32, Address: net.ParseIP("81.2.69.142").To4()})
+			buf, err := state.Req.Pack()
+			if err != nil {
+				t.Fatal(err)
+			}
+			state.Req = new(dns.Msg)
+			if err := state.Req.Unpack(buf); err != nil {
+				t.Fatal(err)
+			}
 
-	const nodeCount = 1
-	// A single node, both records point to the data at offset 0 of the data section.
-	ptr := byte(nodeCount + 16)
-	db := make([]byte, 0, 256)
-	db = append(db, 0, 0, ptr, 0, 0, ptr)
-	db = append(db, make([]byte, 16)...) // data section separator
-
-	db = append(db, 0xE1) // map, 1 entry
-	db = append(db, str("autonomous_system_number")...)
-	db = append(db, 0xC2, 0x30, 0x39) // uint32 12345
-
-	db = append(db, "\xAB\xCD\xEFMaxMind.com"...)
-	db = append(db, 0xE6) // map, 6 entries
-	db = append(db, str("binary_format_major_version")...)
-	db = append(db, 0xA1, 2) // uint16 2
-	db = append(db, str("database_type")...)
-	db = append(db, str("GeoLite2-ASN")...)
-	db = append(db, str("ip_version")...)
-	db = append(db, 0xA1, 4) // uint16 4
-	db = append(db, str("languages")...)
-	db = append(db, 0x00, 0x04) // empty array
-	db = append(db, str("node_count")...)
-	db = append(db, 0xC1, nodeCount) // uint32
-	db = append(db, str("record_size")...)
-	db = append(db, 0xA1, 24) // uint16 24
-	return db
+			testMetadata(t, state, geoIP, "geoip/asn/number", "12345")
+			testMetadata(t, state, geoIP, "geoip/asn/org", "Test ASN Organization")
+		})
+	}
 }
