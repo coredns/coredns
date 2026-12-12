@@ -52,6 +52,16 @@ And more. Each of the plugins is documented. See [coredns.io/plugins](https://co
 for all in-tree plugins, and [coredns.io/explugins](https://coredns.io/explugins) for all
 out-of-tree plugins.
 
+## Container images
+
+The release workflow publishes the same multi-architecture image to Docker Hub
+(`docker.io/coredns/coredns`) and GitHub Container Registry (`ghcr.io/coredns/coredns`).
+Use the version without the leading `v`, or `latest`. Earlier releases are not automatically
+backfilled on GHCR.
+
+On the first publication, a package administrator must make the GHCR container package public for
+anonymous pulls. If the package already exists, confirm it grants this repository Actions write access.
+
 ## Compilation from Source
 
 To compile CoreDNS, we assume you have a working Go setup. See various tutorials if you don’t have

@@ -31,10 +31,12 @@ VERSION:=
 DOCKER:=
 NAME:=coredns
 GITHUB:=https://github.com/coredns/coredns/releases/download
-# mips is not in LINUX_ARCH because it's not supported by docker manifest. Keep this list in sync with the one in Makefile.release
+# Keep the existing release platforms: mips64le is built but not in the multi-arch index.
 LINUX_ARCH:=amd64 arm arm64 mips64le ppc64le s390x riscv64 loong64
 DOCKER_IMAGE_NAME:=$(DOCKER)/$(NAME)
-DOCKER_IMAGE_LIST_VERSIONED:=$(shell echo $(LINUX_ARCH) | sed -e "s~mips64le ~~g" | sed -e "s~[^ ]*~$(DOCKER_IMAGE_NAME):&\-$(VERSION)~g")
+DOCKER_IMAGE_LIST_VERSIONED:=$(foreach arch,$(filter-out mips64le,$(LINUX_ARCH)),$(DOCKER_IMAGE_NAME):$(arch)-$(VERSION))
+# EXTRA_IMAGES is an optional space-separated list of additional repositories (without tags).
+DOCKER_TAGS:=$(foreach image,$(DOCKER_IMAGE_NAME) $(EXTRA_IMAGES),$(image):$(VERSION) $(image):latest)
 
 .SHELLFLAGS := -e -c
 
@@ -107,19 +109,24 @@ endif
 ifeq ($(DOCKER),)
 	$(error "Please specify Docker registry to use. Use DOCKER=coredns for releases")
 else
-	@# Pushes coredns/coredns-$arch:$version images
-	@# Creates manifest for multi-arch image
-	@# Pushes multi-arch image to coredns/coredns:$version
-	@echo Pushing: $(VERSION) to $(DOCKER_IMAGE_NAME)
+	@# Stage per-platform images once. Buildx publishes one index to every destination.
 	for arch in $(LINUX_ARCH); do \
 		docker push $(DOCKER_IMAGE_NAME):$${arch}-$(VERSION) ;\
 	done
-	docker manifest create --amend $(DOCKER_IMAGE_NAME):$(VERSION) $(DOCKER_IMAGE_LIST_VERSIONED)
-	docker manifest create --amend $(DOCKER_IMAGE_NAME):latest $(DOCKER_IMAGE_LIST_VERSIONED)
-	docker manifest push --purge $(DOCKER_IMAGE_NAME):$(VERSION)
-	docker manifest push --purge $(DOCKER_IMAGE_NAME):latest
+	docker buildx imagetools create --metadata-file build/docker/index.json \
+		$(foreach tag,$(DOCKER_TAGS),--tag $(tag)) \
+		$(DOCKER_IMAGE_LIST_VERSIONED)
+	expected=$$(jq -er '."containerimage.descriptor".digest' build/docker/index.json); \
+	for tag in $(DOCKER_TAGS); do \
+		actual=$$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$$tag"); \
+		if [ "$$actual" != "$$expected" ]; then \
+			echo "$$tag has digest $$actual, expected $$expected" >&2; exit 1; \
+		fi; \
+	done
+ifdef DOCKER_LOGIN
 	TOKEN=$$(curl -s -H "Content-Type: application/json" -X POST -d "{\"username\":\"$${DOCKER_LOGIN}\",\"password\":\"$${DOCKER_PASSWORD}\"}" "https://hub.docker.com/v2/users/login/" | jq -r .token) ; \
 	for arch in $(LINUX_ARCH); do \
 		curl -X DELETE -H "Authorization: JWT $${TOKEN}" "https://hub.docker.com/v2/repositories/$(DOCKER_IMAGE_NAME)/tags/$${arch}-$(VERSION)/" ;\
 	done
+endif
 endif
