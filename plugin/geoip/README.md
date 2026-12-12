@@ -66,7 +66,9 @@ if getASNOrg := metadata.ValueFunc(ctx, "geoip/asn/org"); getASNOrg != nil {
 
 ## Databases
 
-The supported databases use city schema such as `ASN`, `City`, and `Enterprise`. `.mmdb` files are generally supported, as long as their field names correctly map to the Metadata Labels below. Other database types with different schemas are not supported yet.
+The _geoip_ plugin supports MaxMind DB (`.mmdb`) databases that provide City or ASN data, including compatible Enterprise databases. The database type and schema must be supported by the underlying [geoip2-golang](https://github.com/oschwald/geoip2-golang) library for City or ASN lookups.
+
+Both IPv4-only and IPv6 databases are supported. In IPv6 databases, IPv4 records must be accessible under `::/96`, as described in the [MaxMind DB specification](https://maxmind.github.io/MaxMind-DB/#ipv4-addresses-in-an-ipv6-tree). An IPv4-mapped IPv6 alias (`::ffff:0:0/96`) is optional.
 
 Free and commercial GeoIP `.mmdb` files are commonly available from vendors like [MaxMind](https://dev.maxmind.com/geoip/docs/databases), [IPinfo](https://ipinfo.io/developers/database-download), and [IPtoASN](https://iptoasn.com/) which is [Public Domain-licensed](https://opendatacommons.org/licenses/pddl/1-0/).
 
@@ -160,3 +162,4 @@ A limited set of fields will be exported as labels, all values are stored using 
 ## Notable changes
 
 - In CoreDNS v1.13.2, the `geoip` plugin was upgraded to use [`oschwald/geoip2-golang/v2`](https://github.com/oschwald/geoip2-golang/blob/main/MIGRATION.md), the Go library that reads and parses [`.mmdb`](https://maxmind.github.io/MaxMind-DB/) databases. It has a small, but possibly-breaking change, where the `Location.Latitude` and `Location.Longitude` structs changed from value types to pointers (`float64` → `*float64`). In `oschwald/geoip2-golang` v1, missing coordinates returned "0" (which is a [valid location](https://en.wikipedia.org/wiki/Null_Island)), and in v2 they now return an empty string "".
+- In CoreDNS v?.?.?, the `geoip` plugin was changed to normalize IPv4 addresses received through EDNS Client Subnet (ECS) to native IPv4 before database lookup, consistent with direct client IP lookups. This fixes lookups against IPv4-only databases and IPv6 databases without IPv4-mapped aliases. Custom databases storing IPv4 records exclusively under `::ffff:0:0/96` may require adjustment.
