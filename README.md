@@ -54,13 +54,13 @@ out-of-tree plugins.
 
 ## Container images
 
-Docker Hub (`docker.io/coredns/coredns`) is the source for release images. Releases published by
-the GHCR mirror workflow also provide `ghcr.io/coredns/coredns:<version>` and `:latest` with the
-same multi-architecture image digests. Earlier versions are not automatically backfilled.
+The release workflow publishes the same multi-architecture image to Docker Hub
+(`docker.io/coredns/coredns`) and GitHub Container Registry (`ghcr.io/coredns/coredns`).
+Use the version without the leading `v`, or `latest`. Earlier releases are not automatically
+backfilled on GHCR.
 
 On the first publication, a package administrator must make the GHCR container package public for
 anonymous pulls. If the package already exists, confirm it grants this repository Actions write access.
-A failed mirror job can be retried without rebuilding the Docker Hub images.
 
 ## Compilation from Source
 

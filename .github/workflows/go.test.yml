@@ -244,6 +244,15 @@ jobs:
   test-makefile-release:
     name: Test Makefile.release
     runs-on: ubuntu-latest
+    services:
+      primary:
+        image: registry:3@sha256:478f5cb50b0be69cec368703677c25cfc92f69b47dc35ad0d79f797f461f00d2
+        ports:
+          - 127.0.0.1:5000:5000
+      secondary:
+        image: registry:3@sha256:478f5cb50b0be69cec368703677c25cfc92f69b47dc35ad0d79f797f461f00d2
+        ports:
+          - 127.0.0.1:5001:5000
     steps:
       - name: Check out code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -252,11 +261,6 @@ jobs:
 
       - name: Install dependencies
         run: sudo apt-get install make curl
-
-      - name: Test release image mirror with local registries
-        run: |
-          GOBIN="$RUNNER_TEMP/mirror-tools" go install github.com/google/go-containerregistry/cmd/crane@v0.22.1
-          PATH="$RUNNER_TEMP/mirror-tools:$PATH" python3 .github/test-image-mirror.py
 
       - name: Test Makefile.release release
         run: make GITHUB_ACCESS_TOKEN=x release -f Makefile.release
@@ -275,4 +279,18 @@ jobs:
           done
 
       - name: Test Makefile.docker build
-        run: make VERSION=x DOCKER=x -f Makefile.docker docker-build
+        run: make VERSION=x DOCKER=127.0.0.1:5000 -f Makefile.docker docker-build
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+        with:
+          driver: docker
+          version: v0.39.1
+          cache-binary: false
+
+      - name: Test multi-registry publication
+        run: |
+          make VERSION=x DOCKER=127.0.0.1:5000 EXTRA_IMAGES=127.0.0.1:5001/coredns DOCKER_LOGIN= -f Makefile.docker docker-push
+          docker buildx imagetools inspect --raw 127.0.0.1:5001/coredns:latest |
+            jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | sort ==
+              ["amd64", "arm", "arm64", "loong64", "ppc64le", "riscv64", "s390x"]'
