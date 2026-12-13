@@ -103,25 +103,26 @@ func TestLatencyHandler(t *testing.T) {
 
 	tt := time.Now().UnixNano()
 	ep := &Endpoints{Name: "svc-abcde", Namespace: "ns", Index: "svc.ns", LastChangeTriggerTime: tt}
+	changed := &Endpoints{Name: "svc-abcde", Namespace: "ns", Index: "svc.ns", LastChangeTriggerTime: tt + 1}
 	noTT := &Endpoints{Name: "other-abcde", Namespace: "ns", Index: "other.ns"}
 	mc := &MultiClusterEndpoints{Endpoints: Endpoints{Index: "svc.ns", LastChangeTriggerTime: tt}, ServiceIndex: "derived-svc.ns"}
 
-	h.OnAdd(ep, true)
-	h.OnUpdate(ep, ep)
+	h.OnAdd(ep, true)       // initial list: changed before CoreDNS started
+	h.OnUpdate(ep, ep)      // relist or unrelated edit: same trigger time
+	h.OnUpdate(ep, changed) // recorded
 	h.OnAdd(noTT, false)
 	h.OnUpdate(noTT, noTT)
 	h.OnDelete(cache.DeletedFinalStateUnknown{Key: "ns/svc-abcde", Obj: ep})
 	h.OnDelete(ep)
-	h.OnAdd(mc, false)
+	h.OnAdd(mc, false) // recorded
 
-	if calls != 7 {
-		t.Errorf("inner handler called %d times, want 7", calls)
+	if calls != 8 {
+		t.Errorf("inner handler called %d times, want 8", calls)
 	}
-	// ep: add, update, delete; mc: add. Not noTT, not the tombstone.
-	if got := histSampleCount(t, DNSProgrammingLatency, "cluster_ip"); got != 4 {
-		t.Errorf("got %d samples, want 4", got)
+	if got := histSampleCount(t, DNSProgrammingLatency, "cluster_ip"); got != 2 {
+		t.Errorf("got %d samples, want 2", got)
 	}
-	if want := []string{"svc.ns", "svc.ns", "svc.ns", "derived-svc.ns"}; !slices.Equal(keys, want) {
+	if want := []string{"svc.ns", "derived-svc.ns"}; !slices.Equal(keys, want) {
 		t.Errorf("looked up services %v, want %v", keys, want)
 	}
 }
