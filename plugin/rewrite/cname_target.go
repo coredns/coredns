@@ -83,8 +83,10 @@ func (r *cnameTargetRuleWithReqState) RewriteResponse(res *dns.Msg, rr dns.RR) {
 	if !ok {
 		return
 	}
-	fromTarget, toTarget := r.rule.getFromAndToTarget(cname.Target)
-	if cname.Target != fromTarget {
+	// Names are case-insensitive: match the target in lower case, like the rule.
+	target := strings.ToLower(cname.Target)
+	fromTarget, toTarget := r.rule.getFromAndToTarget(target)
+	if target != fromTarget {
 		return
 	}
 
@@ -117,7 +119,7 @@ func (r *cnameTargetRuleWithReqState) RewriteResponse(res *dns.Msg, rr dns.RR) {
 		if cname, ok := rr.(*dns.CNAME); ok {
 			// preserve CNAME records until the rewrite target
 			newAnswer = append(newAnswer, rr)
-			if cname.Target == fromTarget {
+			if strings.ToLower(cname.Target) == fromTarget {
 				// change the target name in the response
 				cname.Target = toTarget
 				break
@@ -146,7 +148,11 @@ func newCNAMERule(nextAction string, args ...string) (Rule, error) {
 		default:
 			return nil, fmt.Errorf("unknown cname rewrite type: %s", rewriteType)
 		}
-		paramFromTarget, paramToTarget = strings.ToLower(args[1]), strings.ToLower(args[2])
+		paramFromTarget, paramToTarget = args[1], strings.ToLower(args[2])
+		if rewriteType != RegexMatch {
+			// Lower case changes what a regular expression means, \D for example.
+			paramFromTarget = strings.ToLower(paramFromTarget)
+		}
 	} else if len(args) == 2 {
 		rewriteType = ExactMatch
 		paramFromTarget, paramToTarget = strings.ToLower(args[0]), strings.ToLower(args[1])
@@ -168,7 +174,7 @@ func newCNAMERule(nextAction string, args ...string) (Rule, error) {
 		if len(paramFromTarget) > maxRegexpLen {
 			return nil, fmt.Errorf("regex pattern too long in a cname rule: %d > %d", len(paramFromTarget), maxRegexpLen)
 		}
-		re, err := regexp.Compile(paramFromTarget)
+		re, err := regexp.Compile("(?i)" + paramFromTarget)
 		if err != nil {
 			return nil, fmt.Errorf("invalid cname rewrite regex pattern: %w", err)
 		}

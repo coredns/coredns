@@ -311,6 +311,56 @@ func BenchmarkCNAMETargetRuleRewrite(b *testing.B) {
 	}
 }
 
+func TestCNAMETargetRewriteCase(t *testing.T) {
+	tests := []struct {
+		args   []string
+		target string
+		want   string
+	}{
+		// A target with upper case letters.
+		{[]string{"exact", "def.example.com", "xyz.example.com"}, "DEF.Example.com.", "xyz.example.com."},
+		{[]string{"prefix", "chat.openai.com", "bard.google.com"}, "Chat.OpenAI.com.cdn.cloudflare.net.", "bard.google.com.cdn.cloudflare.net."},
+		{[]string{"suffix", "uvw.", "xyz."}, "www.hosting.UVW.", "www.hosting.xyz."},
+		{[]string{"substring", "efgh", "zzzz.www"}, "abcd.EFGH.pqrst.", "abcd.zzzz.www.pqrst."},
+		{[]string{"regex", `(.*)\.web\.(.*)\.site\.`, `{1}.webapp.{2}.org.`}, "Orders.Web.EU.Site.", "orders.webapp.eu.org."},
+		// A rule with upper case letters.
+		{[]string{"exact", "DEF.Example.com", "XYZ.example.com"}, "def.example.com.", "xyz.example.com."},
+		{[]string{"regex", `(.*)\.WEB\.(.*)\.site\.`, `{1}.webapp.{2}.org.`}, "orders.web.eu.site.", "orders.webapp.eu.org."},
+		// A regular expression keeps the meaning of its upper case escapes and group names.
+		{[]string{"regex", `^(\D+)\.web\.eu\.site\.$`, `{1}.webapp.eu.org.`}, "orders.web.eu.site.", "orders.webapp.eu.org."},
+		{[]string{"regex", `^(\D+)\.web\.eu\.site\.$`, `{1}.webapp.eu.org.`}, "123.web.eu.site.", "123.web.eu.site."},
+		{[]string{"regex", `^(?P<app>.*)\.web\.eu\.site\.$`, `{1}.webapp.eu.org.`}, "orders.web.eu.site.", "orders.webapp.eu.org."},
+	}
+	for i, tc := range tests {
+		rule, err := newCNAMERule("stop", tc.args...)
+		if err != nil {
+			t.Errorf("Test %d: cname %v: %v", i, tc.args, err)
+			continue
+		}
+		rule.(*cnameTargetRule).Upstream = &MockedUpstream{}
+
+		m := new(dns.Msg)
+		m.SetQuestion("app.example.org.", dns.TypeA)
+		m.Answer = []dns.RR{test.CNAME("app.example.org.  5  IN  CNAME  " + tc.target)}
+		rw := Rewrite{Next: plugin.HandlerFunc(msgPrinter), Rules: []Rule{rule}}
+		rec := dnstest.NewRecorder(&test.ResponseWriter{})
+		rw.ServeDNS(context.TODO(), rec, m)
+
+		if len(rec.Msg.Answer) == 0 {
+			t.Errorf("Test %d: cname %v: no answer for target %q", i, tc.args, tc.target)
+			continue
+		}
+		cname, ok := rec.Msg.Answer[0].(*dns.CNAME)
+		if !ok {
+			t.Errorf("Test %d: cname %v: first answer is %T, want a CNAME", i, tc.args, rec.Msg.Answer[0])
+			continue
+		}
+		if cname.Target != tc.want {
+			t.Errorf("Test %d: cname %v: target %q became %q, want %q", i, tc.args, tc.target, cname.Target, tc.want)
+		}
+	}
+}
+
 func TestNewCNAMERuleLargeRegex(t *testing.T) {
 	largeRegex := strings.Repeat("a", maxRegexpLen+1)
 	_, err := newCNAMERule("stop", "regex", largeRegex, "replacement")
