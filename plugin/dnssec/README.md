@@ -14,6 +14,13 @@ To generate an NSEC proof for an authoritative NODATA response (the name exists 
 the requested type), *dnssec* requires the zone's SOA to be the only record in the authority section.
 When using *forward*, the upstream server must supply that SOA.
 
+*dnssec* does not know which types a name has, so the NSEC record of such a response lists a fixed set of
+types: A, PTR, HINFO, MX, TXT, AAAA, LOC, SRV, NAPTR, CERT, SSHFP, RRSIG, NSEC, TLSA, SMIMEA, HIP, OPENPGPKEY,
+SVCB, HTTPS, SPF, URI and CAA (at the zone apex also NS, SOA, DNSKEY, CDS and CDNSKEY), minus the type that was
+asked. A validating resolver that reuses cached NSEC records ([RFC 8198](https://www.rfc-editor.org/rfc/rfc8198))
+can answer "no data" for any other type at that name without asking, so records of other types should be
+served from a zone signed ahead of time (see the *sign* plugin).
+
 This plugin can only be used once per Server Block.
 
 ## Syntax
