@@ -61,6 +61,7 @@ func deepCopyCases() []struct {
 			Namespace:   "testns",
 			Labels:      map[string]string{"app": "nginx", "tier": "frontend"},
 			Terminating: true,
+			HostNetwork: true,
 		}},
 		{"Endpoints", endpoints},
 		{"MultiClusterEndpoints", &MultiClusterEndpoints{

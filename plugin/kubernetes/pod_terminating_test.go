@@ -30,14 +30,17 @@ func newPodsConnector(t *testing.T, pods ...*object.Pod) *podsConnector {
 func (c *podsConnector) PodIndex(ip string) []*object.Pod { return c.dns.PodIndex(ip) }
 
 // TestTerminatingPodLookups checks that a terminating pod still answers for
-// its IP unless a running pod holds it too.
+// its IP unless a running pod holds it too, and that a terminating hostNetwork
+// pod keeps answering for its node's IP.
 func TestTerminatingPodLookups(t *testing.T) {
 	draining := &object.Pod{Name: "draining", Namespace: "ns1", PodIPs: []string{"10.0.0.1"}, Terminating: true}
 	stale := &object.Pod{Name: "stale", Namespace: "ns1", PodIPs: []string{"10.0.0.2"}, Terminating: true}
 	reuser := &object.Pod{Name: "reuser", Namespace: "ns2", PodIPs: []string{"10.0.0.2"}}
+	hostDraining := &object.Pod{Name: "host-draining", Namespace: "ns1", PodIPs: []string{"192.168.0.1"}, Terminating: true, HostNetwork: true}
+	hostRunning := &object.Pod{Name: "host-running", Namespace: "ns2", PodIPs: []string{"192.168.0.1"}, HostNetwork: true}
 	k := &Kubernetes{
 		podMode: podModeVerified,
-		APIConn: newPodsConnector(t, draining, stale, reuser),
+		APIConn: newPodsConnector(t, draining, stale, reuser, hostDraining, hostRunning),
 	}
 
 	tests := []struct {
@@ -51,6 +54,10 @@ func TestTerminatingPodLookups(t *testing.T) {
 		// The IP was reused: the terminating pod no longer answers for it.
 		{"10.0.0.2", reuser, "ns1", false},
 		{"10.0.0.2", reuser, "ns2", true},
+		// A draining hostNetwork pod keeps answering for its node's IP, but
+		// podWithIP prefers the running pod.
+		{"192.168.0.1", hostRunning, "ns1", true},
+		{"192.168.0.1", hostRunning, "ns2", true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.ip+"/"+tc.namespace, func(t *testing.T) {
@@ -69,7 +76,8 @@ func TestTerminatingPodLookups(t *testing.T) {
 func TestIPOwners(t *testing.T) {
 	running := &object.Pod{Name: "running"}
 	terminating := &object.Pod{Name: "terminating", Terminating: true}
-	terminating2 := &object.Pod{Name: "terminating2", Terminating: true}
+	hostRunning := &object.Pod{Name: "host-running", HostNetwork: true}
+	hostTerminating := &object.Pod{Name: "host-terminating", Terminating: true, HostNetwork: true}
 	tests := []struct {
 		name string
 		ps   []*object.Pod
@@ -79,7 +87,10 @@ func TestIPOwners(t *testing.T) {
 		{"running", []*object.Pod{running}, []*object.Pod{running}},
 		{"only terminating", []*object.Pod{terminating}, []*object.Pod{terminating}},
 		{"reused", []*object.Pod{terminating, running}, []*object.Pod{running}},
-		{"all terminating", []*object.Pod{terminating, terminating2}, []*object.Pod{terminating, terminating2}},
+		{"all terminating", []*object.Pod{hostTerminating, terminating}, []*object.Pod{hostTerminating, terminating}},
+		{"node IP", []*object.Pod{hostTerminating, hostRunning}, []*object.Pod{hostTerminating, hostRunning}},
+		{"node IP held by a stale pod", []*object.Pod{hostTerminating, terminating, hostRunning}, []*object.Pod{hostTerminating, hostRunning}},
+		{"node IP reused by a pod", []*object.Pod{hostTerminating, running}, []*object.Pod{running}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

@@ -21,6 +21,9 @@ type Pod struct {
 	// Terminating is set once the pod has a deletion timestamp. The pod keeps
 	// its IPs until it is deleted, but a newer pod may already hold them.
 	Terminating bool
+	// HostNetwork is set for pods in the node's network namespace. They all
+	// hold the node's IP, so sharing it does not mean the IP was reused.
+	HostNetwork bool
 
 	*Empty
 }
@@ -42,6 +45,7 @@ func ToPod(obj meta.Object) (meta.Object, error) {
 		Name:        apiPod.GetName(),
 		Labels:      apiPod.GetLabels(),
 		Terminating: !apiPod.DeletionTimestamp.IsZero(),
+		HostNetwork: apiPod.Spec.HostNetwork,
 	}
 
 	*apiPod = api.Pod{}
@@ -61,6 +65,7 @@ func (p *Pod) DeepCopyObject() runtime.Object {
 		// maps.Clone returns nil for a nil map, so an unlabelled pod stays unlabelled.
 		Labels:      maps.Clone(p.Labels),
 		Terminating: p.Terminating,
+		HostNetwork: p.HostNetwork,
 	}
 	return p1
 }
