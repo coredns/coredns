@@ -756,16 +756,16 @@ func subsetsEquivalent(sa, sb object.EndpointSubset) bool {
 }
 
 // podModified checks if an update to a pod changes anything that is visible in
-// DNS. Pod records and the pod IP index only depend on the pod IP, so all
-// other pod status churn (conditions, container statuses, labels) does not
-// need to bump the zone serial.
+// DNS. Pod records only depend on the pod IP and on whether the pod is
+// terminating (see ipOwners), so all other pod status churn (conditions,
+// container statuses, labels) does not need to bump the zone serial.
 func podModified(oldObj, newObj any) bool {
 	oldPod, okOld := oldObj.(*object.Pod)
 	newPod, okNew := newObj.(*object.Pod)
 	if !okOld || !okNew {
 		return true
 	}
-	return !slices.Equal(oldPod.PodIPs, newPod.PodIPs)
+	return !slices.Equal(oldPod.PodIPs, newPod.PodIPs) || oldPod.Terminating != newPod.Terminating
 }
 
 // endpointsEquivalent checks if the update to an endpoint is something

@@ -1,6 +1,8 @@
 package kubernetes
 
 import (
+	"slices"
+
 	"github.com/coredns/coredns/plugin"
 	"github.com/coredns/coredns/plugin/kubernetes/object"
 	"github.com/coredns/coredns/request"
@@ -56,9 +58,22 @@ func (k *Kubernetes) podWithIP(ip string) *object.Pod {
 	if k.podMode != podModeVerified {
 		return nil
 	}
-	ps := k.APIConn.PodIndex(ip)
+	ps := ipOwners(k.APIConn.PodIndex(ip))
 	if len(ps) == 0 {
 		return nil
 	}
 	return ps[0]
 }
+
+// ipOwners returns the pods in ps, which all hold one IP, that own it. A
+// terminating pod keeps its IP until it is deleted, but a newer pod may already
+// hold it, so terminating pods are dropped while a running pod holds the IP.
+func ipOwners(ps []*object.Pod) []*object.Pod {
+	if !slices.ContainsFunc(ps, terminating) || !slices.ContainsFunc(ps, running) {
+		return ps
+	}
+	return slices.DeleteFunc(slices.Clone(ps), terminating)
+}
+
+func terminating(p *object.Pod) bool { return p.Terminating }
+func running(p *object.Pod) bool     { return !p.Terminating }

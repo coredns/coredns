@@ -31,9 +31,6 @@ func DefaultProcessor(convert ToFunc) ProcessorBuilder {
 				case cache.Sync, cache.Added, cache.Updated:
 					obj, err := convert(d.Object.(meta.Object))
 					if err != nil {
-						if err == errPodTerminating {
-							continue
-						}
 						return err
 					}
 					if old, exists, err := clientState.Get(obj); err == nil && exists {
@@ -57,7 +54,7 @@ func DefaultProcessor(convert ToFunc) ProcessorBuilder {
 							return fmt.Errorf("unexpected object %v", d.Object)
 						}
 						obj, err = convert(metaObj)
-						if err != nil && err != errPodTerminating {
+						if err != nil {
 							return err
 						}
 					}

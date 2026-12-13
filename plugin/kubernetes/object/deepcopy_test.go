@@ -55,11 +55,12 @@ func deepCopyCases() []struct {
 		obj  runtime.Object
 	}{
 		{"Pod", &Pod{
-			Version:   "1",
-			PodIPs:    []string{"10.244.0.1", "fd00::1"},
-			Name:      "pod1",
-			Namespace: "testns",
-			Labels:    map[string]string{"app": "nginx", "tier": "frontend"},
+			Version:     "1",
+			PodIPs:      []string{"10.244.0.1", "fd00::1"},
+			Name:        "pod1",
+			Namespace:   "testns",
+			Labels:      map[string]string{"app": "nginx", "tier": "frontend"},
+			Terminating: true,
 		}},
 		{"Endpoints", endpoints},
 		{"MultiClusterEndpoints", &MultiClusterEndpoints{
