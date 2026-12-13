@@ -12,10 +12,12 @@ import (
 
 	api "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/cache"
 )
 
@@ -176,4 +178,126 @@ func TestIndexerInformerTerminatingPod(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "delete", func() bool { return cached[object.Pod](idx, "test1/pod1") == nil && indexed("10.0.0.1") == nil })
+}
+
+// selectPodFields makes client apply pod field selectors as the API server
+// does, which the fake clientset does not: lists hold only matching pods, and
+// a watched pod that starts or stops matching is sent as added or deleted.
+func selectPodFields(client *fake.Clientset) {
+	gvr := api.SchemeGroupVersion.WithResource("pods")
+	gvk := api.SchemeGroupVersion.WithKind("Pod")
+	podFields := func(p *api.Pod) fields.Set {
+		return fields.Set{"metadata.name": p.Name, "metadata.namespace": p.Namespace, "status.phase": string(p.Status.Phase)}
+	}
+	matching := func(ns string, sel fields.Selector) (*api.PodList, error) {
+		obj, err := client.Tracker().List(gvr, gvk, ns)
+		if err != nil {
+			return nil, err
+		}
+		list := obj.(*api.PodList)
+		list.Items = slices.DeleteFunc(list.Items, func(p api.Pod) bool { return !sel.Matches(podFields(&p)) })
+		return list, nil
+	}
+
+	client.PrependReactor("list", "pods", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
+		a := action.(k8stesting.ListAction)
+		list, err := matching(a.GetNamespace(), a.GetListRestrictions().Fields)
+		return true, list, err
+	})
+	client.PrependWatchReactor("pods", func(action k8stesting.Action) (bool, watch.Interface, error) {
+		a := action.(k8stesting.WatchAction)
+		sel := a.GetWatchRestrictions().Fields
+		list, err := matching(a.GetNamespace(), sel)
+		if err != nil {
+			return true, nil, err
+		}
+		w, err := client.Tracker().Watch(gvr, a.GetNamespace())
+		if err != nil {
+			return true, nil, err
+		}
+		// sent holds the pods the watcher has seen matching.
+		sent := map[string]bool{}
+		for _, p := range list.Items {
+			sent[p.Namespace+"/"+p.Name] = true
+		}
+		return true, watch.Filter(w, func(e watch.Event) (watch.Event, bool) {
+			p, ok := e.Object.(*api.Pod)
+			if !ok {
+				return e, true
+			}
+			key := p.Namespace + "/" + p.Name
+			was, match := sent[key], sel.Matches(podFields(p))
+			switch {
+			case e.Type == watch.Deleted:
+				delete(sent, key)
+				return e, was
+			case match && !was:
+				sent[key] = true
+				e.Type = watch.Added
+			case !match && was:
+				delete(sent, key)
+				e.Type = watch.Deleted
+			case !match:
+				return e, false
+			}
+			return e, true
+		}), nil
+	})
+}
+
+// TestIndexerInformerPodPhase checks that a pod leaves the cache once its phase
+// is terminal, through the pod watch's field selector: before its API object
+// is deleted, for example while a finalizer holds it.
+func TestIndexerInformerPodPhase(t *testing.T) {
+	for _, phase := range []api.PodPhase{api.PodSucceeded, api.PodFailed, api.PodUnknown} {
+		t.Run(string(phase), func(t *testing.T) {
+			ctx := context.Background()
+			running := &api.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "pod1", Namespace: "test1", Finalizers: []string{"example.com/hold"}},
+				Status:     api.PodStatus{Phase: api.PodRunning, PodIPs: []api.PodIP{{IP: "10.0.0.1"}}},
+			}
+			done := &api.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "pod2", Namespace: "test1"},
+				Status:     api.PodStatus{Phase: phase, PodIPs: []api.PodIP{{IP: "10.0.0.2"}}},
+			}
+			client := fake.NewClientset(running.DeepCopy(), done)
+			selectPodFields(client)
+			lw := &cache.ListWatch{
+				ListWithContextFunc:  podListFunc(client, api.NamespaceAll, nil),
+				WatchFuncWithContext: podWatchFunc(client, api.NamespaceAll, nil),
+			}
+			idx := startInformer(t, client, lw, &api.Pod{}, cache.ResourceEventHandlerFuncs{}, cache.Indexers{podIPIndex: podIPIndexFunc}, object.ToPod)
+			indexed := func(ip string) bool {
+				objs, err := idx.ByIndex(podIPIndex, ip)
+				return err == nil && len(objs) > 0
+			}
+
+			if cached[object.Pod](idx, "test1/pod1") == nil || !indexed("10.0.0.1") {
+				t.Fatal("running pod not in cache or IP index")
+			}
+			if cached[object.Pod](idx, "test1/pod2") != nil || indexed("10.0.0.2") {
+				t.Errorf("pod listed in phase %s: want it neither cached nor indexed", phase)
+			}
+
+			// Graceful shutdown: the pod is deleted, then finishes, but the finalizer keeps its API object.
+			running.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+			if _, err := client.CoreV1().Pods("test1").Update(ctx, running, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "pod to be marked terminating", func() bool {
+				p := cached[object.Pod](idx, "test1/pod1")
+				return p != nil && p.Terminating
+			})
+			running.Status.Phase = phase
+			if _, err := client.CoreV1().Pods("test1").UpdateStatus(ctx, running, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "pod in phase "+string(phase)+" to leave the cache", func() bool {
+				return cached[object.Pod](idx, "test1/pod1") == nil && !indexed("10.0.0.1")
+			})
+			if _, err := client.CoreV1().Pods("test1").Get(ctx, "pod1", metav1.GetOptions{}); err != nil {
+				t.Errorf("the pod's API object should still exist: %v", err)
+			}
+		})
+	}
 }
