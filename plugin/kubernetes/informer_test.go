@@ -13,7 +13,7 @@ import (
 )
 
 func TestDefaultProcessor(t *testing.T) {
-	pbuild := object.DefaultProcessor(object.ToService, nil)
+	pbuild := object.DefaultProcessor(object.ToService)
 	reh := cache.ResourceEventHandlerFuncs{}
 	idx := cache.NewIndexer(cache.DeletionHandlingMetaNamespaceKeyFunc, cache.Indexers{})
 	processor := pbuild(idx, reh)
@@ -122,7 +122,7 @@ func testProcessor(t *testing.T, processor cache.ProcessFunc, idx cache.Indexer)
 }
 
 func TestDefaultProcessorWithPod(t *testing.T) {
-	pbuild := object.DefaultProcessor(object.ToPod, nil)
+	pbuild := object.DefaultProcessor(object.ToPod)
 	reh := cache.ResourceEventHandlerFuncs{}
 	idx := cache.NewIndexer(cache.DeletionHandlingMetaNamespaceKeyFunc, cache.Indexers{})
 	processor := pbuild(idx, reh)

@@ -22,19 +22,11 @@ func NewIndexerInformer(lw cache.ListerWatcher, objType runtime.Object, h cache.
 	return clientState, cache.New(cfg)
 }
 
-// RecordLatencyFunc is a function for recording api object delta latency
-type RecordLatencyFunc func(meta.Object)
-
 // DefaultProcessor is based on the Process function from cache.NewIndexerInformer except it does a conversion.
-func DefaultProcessor(convert ToFunc, recordLatency *EndpointLatencyRecorder) ProcessorBuilder {
+func DefaultProcessor(convert ToFunc) ProcessorBuilder {
 	return func(clientState cache.Indexer, h cache.ResourceEventHandler) cache.ProcessFunc {
 		return func(obj any, isInitialList bool) error {
 			for _, d := range obj.(cache.Deltas) {
-				if recordLatency != nil {
-					if o, ok := d.Object.(meta.Object); ok {
-						recordLatency.init(o)
-					}
-				}
 				switch d.Type {
 				case cache.Sync, cache.Added, cache.Updated:
 					obj, err := convert(d.Object.(meta.Object))
@@ -55,9 +47,6 @@ func DefaultProcessor(convert ToFunc, recordLatency *EndpointLatencyRecorder) Pr
 						}
 						h.OnAdd(obj, isInitialList)
 					}
-					if recordLatency != nil {
-						recordLatency.record()
-					}
 				case cache.Deleted:
 					var obj any
 					obj, ok := d.Object.(cache.DeletedFinalStateUnknown)
@@ -77,9 +66,6 @@ func DefaultProcessor(convert ToFunc, recordLatency *EndpointLatencyRecorder) Pr
 						return err
 					}
 					h.OnDelete(obj)
-					if !ok && recordLatency != nil {
-						recordLatency.record()
-					}
 				}
 			}
 			return nil

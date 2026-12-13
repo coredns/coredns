@@ -12,6 +12,10 @@ import (
 type MultiClusterEndpoints struct {
 	Endpoints
 	ClusterId string
+	// ServiceIndex is the key of the local Service the slice belongs to (its
+	// kubernetes.io/service-name label), used to record the DNS programming
+	// latency. Index holds the multicluster service key instead.
+	ServiceIndex string
 	*Empty
 }
 
@@ -29,6 +33,7 @@ func EndpointSliceToMultiClusterEndpoints(obj meta.Object) (meta.Object, error) 
 		Endpoints: *ends.(*Endpoints),
 		ClusterId: labels[mcs.LabelSourceCluster],
 	}
+	e.ServiceIndex = e.Index
 	e.Index = MultiClusterEndpointsKey(labels[mcs.LabelServiceName], ends.GetNamespace())
 
 	return e, nil
@@ -39,8 +44,9 @@ var _ runtime.Object = &Endpoints{}
 // DeepCopyObject implements the ObjectKind interface.
 func (e *MultiClusterEndpoints) DeepCopyObject() runtime.Object {
 	e1 := &MultiClusterEndpoints{
-		ClusterId: e.ClusterId,
-		Endpoints: *e.Endpoints.DeepCopyObject().(*Endpoints),
+		ClusterId:    e.ClusterId,
+		ServiceIndex: e.ServiceIndex,
+		Endpoints:    *e.Endpoints.DeepCopyObject().(*Endpoints),
 	}
 	return e1
 }

@@ -46,7 +46,8 @@ func deepCopyCases() []struct {
 			}},
 			Ports: []EndpointPort{{Port: 80, Name: "http", Protocol: "tcp"}},
 		}},
-		Zones: map[string]string{"172.0.0.1": "us-east-1a"},
+		Zones:                 map[string]string{"172.0.0.1": "us-east-1a"},
+		LastChangeTriggerTime: 1793534400000000000,
 	}
 
 	return []struct {
@@ -62,8 +63,9 @@ func deepCopyCases() []struct {
 		}},
 		{"Endpoints", endpoints},
 		{"MultiClusterEndpoints", &MultiClusterEndpoints{
-			Endpoints: *endpoints,
-			ClusterId: "cluster1",
+			Endpoints:    *endpoints,
+			ClusterId:    "cluster1",
+			ServiceIndex: "svc1.testns",
 		}},
 		{"Service", &Service{
 			Version:      "1",
