@@ -12,6 +12,34 @@ import (
 	mcs "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
 )
 
+func TestTransform(t *testing.T) {
+	tr := transform(&api.Service{}, ToService)
+
+	got, err := tr(&api.Service{ObjectMeta: meta.ObjectMeta{Name: "svc", Namespace: "ns"}, Spec: api.ServiceSpec{ClusterIPs: []string{"10.0.0.1"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, ok := got.(*Service)
+	if !ok {
+		t.Fatalf("got %T, want *Service", got)
+	}
+
+	// Already transformed objects are returned unchanged.
+	again, err := tr(svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again != svc {
+		t.Error("transforming a *Service did not return it unchanged")
+	}
+
+	// So are tombstones.
+	tomb := cache.DeletedFinalStateUnknown{Key: "ns/svc", Obj: svc}
+	if got, err := tr(tomb); err != nil || got != tomb {
+		t.Errorf("tombstone: got %v, %v; want it unchanged", got, err)
+	}
+}
+
 func testSlice(annotations map[string]string, labels map[string]string) *discovery.EndpointSlice {
 	return &discovery.EndpointSlice{
 		ObjectMeta:  meta.ObjectMeta{Name: "svc-abcde", Namespace: "ns", Labels: labels, Annotations: annotations},

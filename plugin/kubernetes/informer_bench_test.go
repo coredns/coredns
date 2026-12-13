@@ -92,7 +92,7 @@ func BenchmarkInformerInitialSync(b *testing.B) {
 				base := liveHeap()
 				var peakAt int64
 				lw, listCalled := benchListWatch(b, k.n, data, k.objType, k.rename, func() { peakAt = liveHeap() })
-				idx, ctrl := object.NewIndexerInformer(lw, k.objType, cache.ResourceEventHandlerFuncs{}, k.indexers, object.DefaultProcessor(k.convert))
+				idx, ctrl := object.NewIndexerInformer(lw, k.objType, cache.ResourceEventHandlerFuncs{}, k.indexers, k.convert)
 
 				stop, done := make(chan struct{}), make(chan struct{})
 				go func() { ctrl.Run(stop); close(done) }()

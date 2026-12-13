@@ -158,7 +158,7 @@ func newdnsController(_ context.Context, kubeClient kubernetes.Interface, mcsCli
 		&api.Service{},
 		cache.ResourceEventHandlerFuncs{AddFunc: dns.Add, UpdateFunc: dns.Update, DeleteFunc: dns.Delete},
 		cache.Indexers{svcNameNamespaceIndex: svcNameNamespaceIndexFunc, svcIPIndex: svcIPIndexFunc, svcExtIPIndex: svcExtIPIndexFunc},
-		object.DefaultProcessor(object.ToService),
+		object.ToService,
 	)
 
 	podLister, podController := object.NewIndexerInformer(
@@ -172,7 +172,7 @@ func newdnsController(_ context.Context, kubeClient kubernetes.Interface, mcsCli
 		&api.Pod{},
 		cache.ResourceEventHandlerFuncs{AddFunc: dns.Add, UpdateFunc: dns.Update, DeleteFunc: dns.Delete},
 		cache.Indexers{podIPIndex: podIPIndexFunc},
-		object.DefaultProcessor(object.ToPod),
+		object.ToPod,
 	)
 	dns.podLister = podLister
 	if opts.initPodCache {
@@ -194,7 +194,7 @@ func newdnsController(_ context.Context, kubeClient kubernetes.Interface, mcsCli
 		&discovery.EndpointSlice{},
 		epHandler,
 		cache.Indexers{epNameNamespaceIndex: epNameNamespaceIndexFunc, epIPIndex: epIPIndexFunc},
-		object.DefaultProcessor(epTransform),
+		epTransform,
 	)
 	dns.epLister = epLister
 	if opts.initEndpointsCache {
@@ -212,7 +212,7 @@ func newdnsController(_ context.Context, kubeClient kubernetes.Interface, mcsCli
 		&api.Namespace{},
 		cache.ResourceEventHandlerFuncs{},
 		cache.Indexers{},
-		object.DefaultProcessor(object.ToNamespace),
+		object.ToNamespace,
 	)
 
 	if len(opts.multiclusterZones) > 0 {
@@ -233,7 +233,7 @@ func newdnsController(_ context.Context, kubeClient kubernetes.Interface, mcsCli
 			&discovery.EndpointSlice{},
 			epHandler,
 			cache.Indexers{mcEpNameNamespaceIndex: mcEpNameNamespaceIndexFunc},
-			object.DefaultProcessor(object.EndpointSliceToMultiClusterEndpoints),
+			object.EndpointSliceToMultiClusterEndpoints,
 		)
 		dns.svcImportLister, dns.svcImportController = object.NewIndexerInformer(
 			cache.ToListWatcherWithWatchListSemantics(
@@ -246,7 +246,7 @@ func newdnsController(_ context.Context, kubeClient kubernetes.Interface, mcsCli
 			&mcs.ServiceImport{},
 			cache.ResourceEventHandlerFuncs{AddFunc: dns.Add, UpdateFunc: dns.Update, DeleteFunc: dns.Delete},
 			cache.Indexers{svcImportNameNamespaceIndex: svcImportNameNamespaceIndexFunc},
-			object.DefaultProcessor(object.ToServiceImport),
+			object.ToServiceImport,
 		)
 	}
 
