@@ -7,8 +7,7 @@
 ## Description
 
 The azure plugin is useful for serving zones from Microsoft Azure DNS. The *azure* plugin supports
-all the DNS records supported by Azure, viz. A, AAAA, CNAME, MX, NS, PTR, SOA, SRV, and TXT
-record types. NS record type is not supported by azure private DNS.
+A, AAAA, CNAME, MX, PTR, SOA, SRV and TXT records. Public DNS zones also support NS records.
 
 Zone data is loaded asynchronously after startup and refreshed every minute by default,
 configurable via `refresh`. An unavailable zone or zone-listing error is logged without
@@ -27,10 +26,10 @@ across restarts or configuration reloads.
 
 ~~~ txt
 azure RESOURCE_GROUP:ZONE... {
-    tenant TENANT_ID
-    client CLIENT_ID
-    secret CLIENT_SECRET
     subscription SUBSCRIPTION_ID
+    [tenant TENANT_ID]
+    [client CLIENT_ID]
+    [secret CLIENT_SECRET]
     environment ENVIRONMENT
     fallthrough [ZONES...]
     access private
@@ -41,11 +40,19 @@ azure RESOURCE_GROUP:ZONE... {
 *   **RESOURCE_GROUP:ZONE** is the resource group to which the hosted zones belongs on Azure,
     and **ZONE** the zone that contains data.
 
-*   **CLIENT_ID** and **CLIENT_SECRET** are the credentials for Azure, and `tenant` specifies the
-    **TENANT_ID** to be used. **SUBSCRIPTION_ID** is the subscription ID. All of these are needed
-    to access the data in Azure.
+*   `subscription` specifies the **SUBSCRIPTION_ID** containing the zones. The identity
+    needs permission to list record sets in each zone.
 
-*  `environment` specifies the Azure **ENVIRONMENT**.
+*   For a system-assigned managed identity, omit `tenant`, `client` and `secret`.
+    For a user-assigned managed identity, set only `client` to the identity's client ID.
+    To use a service principal with a client secret, specify all three settings.
+    A configured secret requires both `tenant` and `client`.
+
+*   `environment` selects the Azure cloud. The default is `AzurePublicCloud`.
+    Other supported names include `AzureChinaCloud`, `AzureUSGovernmentCloud`,
+    `AzureGermanCloud` and `AzureStackCloud`. For Azure Stack, set
+    `AZURE_ENVIRONMENT_FILEPATH` to a JSON file containing `activeDirectoryEndpoint`,
+    `resourceManagerEndpoint` and optionally `tokenAudience`.
 
 *   `fallthrough` If zone matches and no record can be generated, pass request to the next plugin.
     If **ZONES** is omitted, then fallthrough happens for all zones for which the plugin is
@@ -66,16 +73,39 @@ directive. The `refresh` and `fallthrough` settings apply to the whole server bl
 
 ## Examples
 
-Enable the *azure* plugin with Azure credentials for private zones `example.org`, `example.private`:
+Use the system-assigned managed identity to read a public DNS zone.
 
 ~~~ txt
 example.org {
-    azure resource_group_foo:example.org resource_group_foo:example.private {
-      tenant 123abc-123abc-123abc-123abc
-      client 123abc-123abc-123abc-234xyz
-      subscription 123abc-123abc-123abc-563abc
-      secret mysecret
-      access private
+    azure rg:example.org {
+        subscription {$AZURE_SUBSCRIPTION_ID}
+    }
+}
+~~~
+
+Use a user-assigned managed identity to read a private DNS zone.
+
+~~~ txt
+example.org {
+    azure rg:example.org {
+        subscription {$AZURE_SUBSCRIPTION_ID}
+        client {$AZURE_CLIENT_ID}
+        access private
+    }
+}
+~~~
+
+Use a service principal to read two private zones. CoreDNS expands the environment
+variables in the Corefile at configuration time.
+
+~~~ txt
+example.org example.private {
+    azure rg:example.org rg:example.private {
+        subscription {$AZURE_SUBSCRIPTION_ID}
+        tenant {$AZURE_TENANT_ID}
+        client {$AZURE_CLIENT_ID}
+        secret {$AZURE_CLIENT_SECRET}
+        access private
     }
 }
 ~~~

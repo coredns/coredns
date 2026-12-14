@@ -12,10 +12,11 @@ import (
 	"github.com/coredns/coredns/plugin/pkg/fall"
 	clog "github.com/coredns/coredns/plugin/pkg/log"
 
-	publicAzureDNS "github.com/Azure/azure-sdk-for-go/profiles/latest/dns/mgmt/dns"
-	privateAzureDNS "github.com/Azure/azure-sdk-for-go/profiles/latest/privatedns/mgmt/privatedns"
-	azurerest "github.com/Azure/go-autorest/autorest/azure"
-	"github.com/Azure/go-autorest/autorest/azure/auth"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud"
+	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/dns/armdns"
+	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/privatedns/armprivatedns/v2"
 )
 
 var log = clog.NewWithPlugin("azure")
@@ -28,7 +29,7 @@ type zoneKey struct {
 
 // A single azure directive can supply several zones using the same credentials.
 type zoneGroup struct {
-	env     auth.EnvironmentSettings
+	env     clientConfig
 	keys    []zoneKey
 	private bool
 }
@@ -40,21 +41,12 @@ func setup(c *caddy.Controller) error {
 	}
 	h := newAzure(refresh)
 	for _, group := range groups {
-		env := group.env
-		authorizer, err := env.GetAuthorizer()
+		cred, err := group.env.credential()
 		if err != nil {
 			return plugin.Error("azure", err)
 		}
-		subscription := env.Values[auth.SubscriptionID]
-		endpoint := strings.TrimSuffix(env.Environment.ResourceManagerEndpoint, "/")
-		clients := &zoneClients{
-			public:  publicAzureDNS.NewRecordSetsClientWithBaseURI(endpoint, subscription),
-			private: privateAzureDNS.NewRecordSetsClientWithBaseURI(endpoint, subscription),
-		}
-		clients.public.Authorizer = authorizer
-		clients.private.Authorizer = authorizer
-		for _, key := range group.keys {
-			h.addZone(key.group, key.name, group.private, clients)
+		if err := h.addGroup(group, cred, arm.ClientOptions{}); err != nil {
+			return plugin.Error("azure", err)
 		}
 	}
 	h.Fall = fall
@@ -73,6 +65,23 @@ func setup(c *caddy.Controller) error {
 	return nil
 }
 
+func (h *Azure) addGroup(group zoneGroup, cred azcore.TokenCredential, options arm.ClientOptions) error {
+	options.Cloud = group.env.cloud
+	public, err := armdns.NewRecordSetsClient(group.env.subscription, cred, &options)
+	if err != nil {
+		return err
+	}
+	private, err := armprivatedns.NewRecordSetsClient(group.env.subscription, cred, &options)
+	if err != nil {
+		return err
+	}
+	clients := &zoneClients{public: public, private: private}
+	for _, key := range group.keys {
+		h.addZone(key.group, key.name, group.private, clients)
+	}
+	return nil
+}
+
 func parse(c *caddy.Controller) ([]zoneGroup, fall.F, time.Duration, error) {
 	var groups []zoneGroup
 	var fall fall.F
@@ -83,7 +92,7 @@ func parse(c *caddy.Controller) ([]zoneGroup, fall.F, time.Duration, error) {
 	}
 	seen := make(map[zoneID]bool)
 	for c.Next() {
-		env := auth.EnvironmentSettings{Values: map[string]string{}, Environment: azurerest.PublicCloud}
+		env := clientConfig{cloud: cloud.AzurePublic}
 		var group zoneGroup
 		args := c.RemainingArgs()
 		for c.NextBlock() {
@@ -92,28 +101,28 @@ func parse(c *caddy.Controller) ([]zoneGroup, fall.F, time.Duration, error) {
 				if !c.NextArg() {
 					return nil, fall, 0, c.ArgErr()
 				}
-				env.Values[auth.SubscriptionID] = c.Val()
+				env.subscription = c.Val()
 			case "tenant":
 				if !c.NextArg() {
 					return nil, fall, 0, c.ArgErr()
 				}
-				env.Values[auth.TenantID] = c.Val()
+				env.tenant = c.Val()
 			case "client":
 				if !c.NextArg() {
 					return nil, fall, 0, c.ArgErr()
 				}
-				env.Values[auth.ClientID] = c.Val()
+				env.client = c.Val()
 			case "secret":
 				if !c.NextArg() {
 					return nil, fall, 0, c.ArgErr()
 				}
-				env.Values[auth.ClientSecret] = c.Val()
+				env.secret = c.Val()
 			case "environment":
 				if !c.NextArg() {
 					return nil, fall, 0, c.ArgErr()
 				}
 				var err error
-				if env.Environment, err = azurerest.EnvironmentFromName(c.Val()); err != nil {
+				if env.cloud, err = azureCloud(c.Val()); err != nil {
 					return nil, fall, 0, c.Errf("cannot set azure environment: %q", err.Error())
 				}
 			case "fallthrough":
@@ -147,7 +156,6 @@ func parse(c *caddy.Controller) ([]zoneGroup, fall.F, time.Duration, error) {
 				return nil, fall, 0, c.Errf("unknown property: %q", c.Val())
 			}
 		}
-		env.Values[auth.Resource] = env.Environment.ResourceManagerEndpoint
 		group.env = env
 		group.keys = make([]zoneKey, 0, len(args))
 		for _, arg := range args {
@@ -156,7 +164,7 @@ func parse(c *caddy.Controller) ([]zoneGroup, fall.F, time.Duration, error) {
 				return nil, fall, 0, c.Errf("invalid resource group/zone: %q", arg)
 			}
 			key := zoneKey{group: rg, name: name}
-			id := zoneID{env.Values[auth.SubscriptionID], key}
+			id := zoneID{env.subscription, key}
 			if seen[id] {
 				return nil, fall, 0, c.Errf("conflicting zone: %q", arg)
 			}

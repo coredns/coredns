@@ -7,10 +7,14 @@ import (
 	"testing"
 
 	"github.com/coredns/caddy"
-	"github.com/coredns/coredns/core/dnsserver"
 
-	"github.com/Azure/go-autorest/autorest/azure/auth"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud"
 )
+
+type azureTransport func(r *http.Request) (*http.Response, error)
+
+func (f azureTransport) Do(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestZoneSubscriptions(t *testing.T) {
 	const public = `azure rg-a:alpha.example rg-a:other.example {
@@ -35,40 +39,36 @@ func TestZoneSubscriptions(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := caddy.NewTestController("dns", tc.input)
-			if err := setup(c); err != nil {
+			groups, _, refresh, err := parse(c)
+			if err != nil {
 				t.Fatal(err)
 			}
-			h := dnsserver.GetConfig(c).Plugin[0](nil).(*Azure)
-			if h.zones["alpha.example."][0].clients != h.zones["other.example."][0].clients {
-				t.Fatal("expected zones in the same directive to share clients")
-			}
-			if h.zones["alpha.example."][0].clients.public.BaseURI == h.zones["beta.example."][0].clients.private.BaseURI {
-				t.Fatal("expected different Azure endpoints for the two clouds")
-			}
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				path := strings.ToLower(r.URL.Path)
+			h := newAzure(refresh)
+			opts := arm.ClientOptions{}
+			opts.Retry.MaxRetries = -1
+			opts.Transport = azureTransport(func(r *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				path := strings.ToLower(r.URL.Host + r.URL.Path)
 				switch {
-				case strings.HasPrefix(path, "/subscriptions/sub-a/resourcegroups/rg-a/providers/microsoft.network/dnszones/alpha.example/"):
+				case strings.HasPrefix(path, "management.azure.com/subscriptions/sub-a/resourcegroups/rg-a/providers/microsoft.network/dnszones/alpha.example/"):
 					writeAzureRecords(t, w, false, "alpha.example", "", true, true)
-				case strings.HasPrefix(path, "/subscriptions/sub-a/resourcegroups/rg-a/providers/microsoft.network/dnszones/other.example/"):
+				case strings.HasPrefix(path, "management.azure.com/subscriptions/sub-a/resourcegroups/rg-a/providers/microsoft.network/dnszones/other.example/"):
 					writeAzureRecords(t, w, false, "other.example", "", true, true)
-				case strings.HasPrefix(path, "/subscriptions/sub-b/resourcegroups/rg-b/providers/microsoft.network/privatednszones/beta.example/"):
+				case strings.HasPrefix(path, "management.chinacloudapi.cn/subscriptions/sub-b/resourcegroups/rg-b/providers/microsoft.network/privatednszones/beta.example/"):
 					writeAzureRecords(t, w, true, "beta.example", "", true, true)
 				default:
 					t.Errorf("unexpected Azure request %s", r.URL.Path)
 					writeAzureError(t, w, http.StatusNotFound)
 				}
-			}))
-			defer server.Close()
-			// Keep the clients and subscription IDs created by setup, but send
-			// the SDK requests to the local fixture without authenticating.
-			for _, zs := range h.zones {
-				for _, z := range zs {
-					clients := z.clients
-					clients.public.BaseURI, clients.private.BaseURI = server.URL, server.URL
-					clients.public.Authorizer, clients.private.Authorizer = nil, nil
-					clients.public.Sender, clients.private.Sender = server.Client(), server.Client()
+				return w.Result(), nil
+			})
+			for _, group := range groups {
+				if err := h.addGroup(group, testCredential{}, opts); err != nil {
+					t.Fatal(err)
 				}
+			}
+			if h.zones["alpha.example."][0].clients != h.zones["other.example."][0].clients {
+				t.Fatal("expected zones in the same directive to share clients")
 			}
 			if err := h.updateZones(t.Context()); err != nil {
 				t.Fatal(err)
@@ -101,12 +101,10 @@ azure rg:second.example {
 		t.Fatalf("got %d groups, want 2", len(groups))
 	}
 	first, second := groups[0].env, groups[1].env
-	if first.Environment.Name == second.Environment.Name || first.Values[auth.Resource] == second.Values[auth.Resource] {
+	if first.cloud.Services[cloud.ResourceManager].Endpoint == second.cloud.Services[cloud.ResourceManager].Endpoint {
 		t.Fatal("expected separate Azure environments")
 	}
-	for _, field := range []string{auth.TenantID, auth.ClientID, auth.ClientSecret} {
-		if first.Values[field] == "" || second.Values[field] != "" {
-			t.Errorf("%s must only be set on the first directive", field)
-		}
+	if first.tenant == "" || first.client == "" || first.secret == "" || second.tenant != "" || second.client != "" || second.secret != "" {
+		t.Error("expected credentials only on the first directive")
 	}
 }
