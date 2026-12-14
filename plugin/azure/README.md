@@ -59,6 +59,11 @@ azure RESOURCE_GROUP:ZONE... {
     plugin and how many records are in each. Adjusting the update frequency may help reduce the
     potential of API throttling by Azure. If not provided the default refresh is 1 minute.
 
+To serve zones from multiple subscriptions in one server block, use a separate
+`azure` directive for each subscription. Each directive uses its own subscription,
+credentials and environment for all of its zones. Repeat shared credentials in each
+directive. The `refresh` and `fallthrough` settings apply to the whole server block.
+
 ## Examples
 
 Enable the *azure* plugin with Azure credentials for private zones `example.org`, `example.private`:

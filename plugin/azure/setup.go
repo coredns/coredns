@@ -22,31 +22,43 @@ var log = clog.NewWithPlugin("azure")
 
 func init() { plugin.Register("azure", setup) }
 
+type zoneKey struct {
+	group, name string
+}
+
+// A single azure directive can supply several zones using the same credentials.
+type zoneGroup struct {
+	env     auth.EnvironmentSettings
+	keys    []zoneKey
+	private bool
+}
+
 func setup(c *caddy.Controller) error {
-	env, keys, accessMap, fall, refresh, err := parse(c)
+	groups, fall, refresh, err := parse(c)
 	if err != nil {
 		return plugin.Error("azure", err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-
-	publicDNSClient := publicAzureDNS.NewRecordSetsClient(env.Values[auth.SubscriptionID])
-	if publicDNSClient.Authorizer, err = env.GetAuthorizer(); err != nil {
-		cancel()
-		return plugin.Error("azure", err)
-	}
-
-	privateDNSClient := privateAzureDNS.NewRecordSetsClient(env.Values[auth.SubscriptionID])
-	if privateDNSClient.Authorizer, err = env.GetAuthorizer(); err != nil {
-		cancel()
-		return plugin.Error("azure", err)
-	}
-
-	h, err := New(ctx, publicDNSClient, privateDNSClient, keys, accessMap, refresh)
-	if err != nil {
-		cancel()
-		return plugin.Error("azure", err)
+	h := newAzure(refresh)
+	for _, group := range groups {
+		env := group.env
+		authorizer, err := env.GetAuthorizer()
+		if err != nil {
+			return plugin.Error("azure", err)
+		}
+		subscription := env.Values[auth.SubscriptionID]
+		endpoint := strings.TrimSuffix(env.Environment.ResourceManagerEndpoint, "/")
+		clients := &zoneClients{
+			public:  publicAzureDNS.NewRecordSetsClientWithBaseURI(endpoint, subscription),
+			private: privateAzureDNS.NewRecordSetsClientWithBaseURI(endpoint, subscription),
+		}
+		clients.public.Authorizer = authorizer
+		clients.private.Authorizer = authorizer
+		for _, key := range group.keys {
+			h.addZone(key.group, key.name, group.private, clients)
+		}
 	}
 	h.Fall = fall
+	ctx, cancel := context.WithCancel(context.Background())
 
 	dnsserver.GetConfig(c).AddPlugin(func(next plugin.Handler) plugin.Handler {
 		h.Next = next
@@ -61,86 +73,63 @@ func setup(c *caddy.Controller) error {
 	return nil
 }
 
-func parse(c *caddy.Controller) (auth.EnvironmentSettings, map[string][]string, map[string]string, fall.F, time.Duration, error) {
-	resourceGroupMapping := map[string][]string{}
-	accessMap := map[string]string{}
-	resourceGroupSet := map[string]struct{}{}
-	azureEnv := azurerest.PublicCloud
-	env := auth.EnvironmentSettings{Values: map[string]string{}}
-	refresh := time.Duration(1) * time.Minute // default update frequency to 1 minute
-
+func parse(c *caddy.Controller) ([]zoneGroup, fall.F, time.Duration, error) {
+	var groups []zoneGroup
 	var fall fall.F
-	var access string
-
+	refresh := time.Minute
+	type zoneID struct {
+		subscription string
+		zoneKey
+	}
+	seen := make(map[zoneID]bool)
 	for c.Next() {
+		env := auth.EnvironmentSettings{Values: map[string]string{}, Environment: azurerest.PublicCloud}
+		var group zoneGroup
 		args := c.RemainingArgs()
-		var currentZoneKeys []string
-
-		for i := range args {
-			parts := strings.SplitN(args[i], ":", 2)
-			if len(parts) != 2 {
-				return env, resourceGroupMapping, accessMap, fall, refresh, c.Errf("invalid resource group/zone: %q", args[i])
-			}
-			resourceGroup, zoneName := parts[0], parts[1]
-			if resourceGroup == "" || zoneName == "" {
-				return env, resourceGroupMapping, accessMap, fall, refresh, c.Errf("invalid resource group/zone: %q", args[i])
-			}
-			if _, ok := resourceGroupSet[resourceGroup+zoneName]; ok {
-				return env, resourceGroupMapping, accessMap, fall, refresh, c.Errf("conflicting zone: %q", args[i])
-			}
-
-			resourceGroupSet[resourceGroup+zoneName] = struct{}{}
-			accessMap[resourceGroup+zoneName] = "public"
-			currentZoneKeys = append(currentZoneKeys, resourceGroup+zoneName)
-			resourceGroupMapping[resourceGroup] = append(resourceGroupMapping[resourceGroup], zoneName)
-		}
-
 		for c.NextBlock() {
 			switch c.Val() {
 			case "subscription":
 				if !c.NextArg() {
-					return env, resourceGroupMapping, accessMap, fall, refresh, c.ArgErr()
+					return nil, fall, 0, c.ArgErr()
 				}
 				env.Values[auth.SubscriptionID] = c.Val()
 			case "tenant":
 				if !c.NextArg() {
-					return env, resourceGroupMapping, accessMap, fall, refresh, c.ArgErr()
+					return nil, fall, 0, c.ArgErr()
 				}
 				env.Values[auth.TenantID] = c.Val()
 			case "client":
 				if !c.NextArg() {
-					return env, resourceGroupMapping, accessMap, fall, refresh, c.ArgErr()
+					return nil, fall, 0, c.ArgErr()
 				}
 				env.Values[auth.ClientID] = c.Val()
 			case "secret":
 				if !c.NextArg() {
-					return env, resourceGroupMapping, accessMap, fall, refresh, c.ArgErr()
+					return nil, fall, 0, c.ArgErr()
 				}
 				env.Values[auth.ClientSecret] = c.Val()
 			case "environment":
 				if !c.NextArg() {
-					return env, resourceGroupMapping, accessMap, fall, refresh, c.ArgErr()
+					return nil, fall, 0, c.ArgErr()
 				}
 				var err error
-				if azureEnv, err = azurerest.EnvironmentFromName(c.Val()); err != nil {
-					return env, resourceGroupMapping, accessMap, fall, refresh, c.Errf("cannot set azure environment: %q", err.Error())
+				if env.Environment, err = azurerest.EnvironmentFromName(c.Val()); err != nil {
+					return nil, fall, 0, c.Errf("cannot set azure environment: %q", err.Error())
 				}
 			case "fallthrough":
 				fall.SetZonesFromArgs(c.RemainingArgs())
 			case "access":
 				if !c.NextArg() {
-					return env, resourceGroupMapping, accessMap, fall, refresh, c.ArgErr()
+					return nil, fall, 0, c.ArgErr()
 				}
-				access = c.Val()
+				access := c.Val()
 				if access != "public" && access != "private" {
-					return env, resourceGroupMapping, accessMap, fall, refresh, c.Errf("invalid access value: can be public/private, found: %s", access)
+					return nil, fall, 0, c.Errf("invalid access value: can be public/private, found: %s", access)
 				}
-				for _, k := range currentZoneKeys {
-					accessMap[k] = access
-				}
+				group.private = access == "private"
 			case "refresh":
 				if !c.NextArg() {
-					return env, resourceGroupMapping, accessMap, fall, refresh, c.ArgErr()
+					return nil, fall, 0, c.ArgErr()
 				}
 				refreshStr := c.Val()
 				_, err := strconv.Atoi(refreshStr)
@@ -149,18 +138,32 @@ func parse(c *caddy.Controller) (auth.EnvironmentSettings, map[string][]string, 
 				}
 				refresh, err = time.ParseDuration(refreshStr)
 				if err != nil {
-					return env, resourceGroupMapping, accessMap, fall, refresh, c.Errf("unable to parse duration: %v", err)
+					return nil, fall, 0, c.Errf("unable to parse duration: %v", err)
 				}
 				if refresh <= 0 {
-					return env, resourceGroupMapping, accessMap, fall, refresh, c.Errf("refresh interval must be greater than 0: %q", refreshStr)
+					return nil, fall, 0, c.Errf("refresh interval must be greater than 0: %q", refreshStr)
 				}
 			default:
-				return env, resourceGroupMapping, accessMap, fall, refresh, c.Errf("unknown property: %q", c.Val())
+				return nil, fall, 0, c.Errf("unknown property: %q", c.Val())
 			}
 		}
+		env.Values[auth.Resource] = env.Environment.ResourceManagerEndpoint
+		group.env = env
+		group.keys = make([]zoneKey, 0, len(args))
+		for _, arg := range args {
+			rg, name, ok := strings.Cut(arg, ":")
+			if !ok || rg == "" || name == "" {
+				return nil, fall, 0, c.Errf("invalid resource group/zone: %q", arg)
+			}
+			key := zoneKey{group: rg, name: name}
+			id := zoneID{env.Values[auth.SubscriptionID], key}
+			if seen[id] {
+				return nil, fall, 0, c.Errf("conflicting zone: %q", arg)
+			}
+			seen[id] = true
+			group.keys = append(group.keys, key)
+		}
+		groups = append(groups, group)
 	}
-
-	env.Values[auth.Resource] = azureEnv.ResourceManagerEndpoint
-	env.Environment = azureEnv
-	return env, resourceGroupMapping, accessMap, fall, refresh, nil
+	return groups, fall, refresh, nil
 }

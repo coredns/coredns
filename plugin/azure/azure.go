@@ -18,7 +18,13 @@ import (
 	"github.com/miekg/dns"
 )
 
+type zoneClients struct {
+	public  publicdns.RecordSetsClient
+	private privatedns.RecordSetsClient
+}
+
 type zone struct {
+	clients *zoneClients
 	id      string
 	z       *file.Zone
 	zone    string
@@ -29,14 +35,12 @@ type zones map[string][]*zone
 
 // Azure is the core struct of the azure plugin.
 type Azure struct {
-	zoneNames     []string
-	publicClient  publicdns.RecordSetsClient
-	privateClient privatedns.RecordSetsClient
-	upstream      *upstream.Upstream
-	refresh       time.Duration
-	zMu           sync.RWMutex
-	zones         zones
-	updates       sync.WaitGroup
+	zoneNames []string
+	upstream  *upstream.Upstream
+	refresh   time.Duration
+	zMu       sync.RWMutex
+	zones     zones
+	updates   sync.WaitGroup
 
 	Next plugin.Handler
 	Fall fall.F
@@ -45,29 +49,29 @@ type Azure struct {
 // New initializes the configured DNS zones without contacting Azure.
 // refresh sets how often the zones are refreshed from Azure DNS.
 func New(_ctx context.Context, publicClient publicdns.RecordSetsClient, privateClient privatedns.RecordSetsClient, keys map[string][]string, accessMap map[string]string, refresh time.Duration) (*Azure, error) {
-	zones := make(map[string][]*zone, len(keys))
-	names := make([]string, 0, len(keys))
-	for resourceGroup, znames := range keys {
-		for _, name := range znames {
-			fqdn := dns.Fqdn(name)
-			if _, ok := zones[fqdn]; !ok {
-				names = append(names, fqdn)
-			}
-			zones[fqdn] = append(zones[fqdn], &zone{
-				id: resourceGroup, zone: name, private: accessMap[resourceGroup+name] == "private",
-				z: file.NewZone(fqdn, ""),
-			})
+	h := newAzure(refresh)
+	clients := &zoneClients{public: publicClient, private: privateClient}
+	for group, names := range keys {
+		for _, name := range names {
+			h.addZone(group, name, accessMap[group+name] == "private", clients)
 		}
 	}
+	return h, nil
+}
 
-	return &Azure{
-		publicClient:  publicClient,
-		privateClient: privateClient,
-		zones:         zones,
-		zoneNames:     names,
-		upstream:      upstream.New(),
-		refresh:       refresh,
-	}, nil
+func newAzure(refresh time.Duration) *Azure {
+	return &Azure{zones: make(zones), upstream: upstream.New(), refresh: refresh}
+}
+
+func (h *Azure) addZone(group, name string, private bool, clients *zoneClients) {
+	fqdn := dns.Fqdn(name)
+	if _, ok := h.zones[fqdn]; !ok {
+		h.zoneNames = append(h.zoneNames, fqdn)
+	}
+	h.zones[fqdn] = append(h.zones[fqdn], &zone{
+		id: group, zone: name, private: private, clients: clients,
+		z: file.NewZone(fqdn, ""),
+	})
 }
 
 // Run starts initial and periodic zone synchronization in the background.
@@ -123,7 +127,7 @@ func (h *Azure) updateZone(ctx context.Context, name string, hostedZone *zone) e
 	defer cancel()
 	newZ := file.NewZone(name, "")
 	if hostedZone.private {
-		page, err := h.privateClient.List(ctx, hostedZone.id, hostedZone.zone, nil, "")
+		page, err := hostedZone.clients.private.List(ctx, hostedZone.id, hostedZone.zone, nil, "")
 		if err != nil {
 			return err
 		}
@@ -134,7 +138,7 @@ func (h *Azure) updateZone(ctx context.Context, name string, hostedZone *zone) e
 			}
 		}
 	} else {
-		page, err := h.publicClient.ListByDNSZone(ctx, hostedZone.id, hostedZone.zone, nil, "")
+		page, err := hostedZone.clients.public.ListByDNSZone(ctx, hostedZone.id, hostedZone.zone, nil, "")
 		if err != nil {
 			return err
 		}

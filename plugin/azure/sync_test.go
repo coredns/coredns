@@ -428,7 +428,9 @@ func TestSameZoneInMultipleResourceGroups(t *testing.T) {
 			}
 			return false
 		})
-		h.zones["healthy.example."] = append([]*zone{{id: "missing-rg", zone: "healthy.example", private: private, z: file.NewZone("healthy.example.", "")}}, h.zones["healthy.example."]...)
+		healthy := h.zones["healthy.example."][0]
+		missing := &zone{id: "missing-rg", zone: healthy.zone, private: private, clients: healthy.clients, z: file.NewZone("healthy.example.", "")}
+		h.zones["healthy.example."] = []*zone{missing, healthy}
 		if err := h.updateZones(context.Background()); err == nil {
 			t.Fatal("expected missing resource group error")
 		}
