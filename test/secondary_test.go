@@ -376,9 +376,8 @@ func TestSecondaryZoneNotify(t *testing.T) {
 
 	// Each server names another's port, so pick free ports up front instead of
 	// letting the servers listen on :0.
-	masterPort := strconv.Itoa(freeTCPUDPPort(t))
-	secondaryPort := strconv.Itoa(freeTCPUDPPort(t))
-	svrPort := strconv.Itoa(freeTCPUDPPort(t))
+	ports := distinctFreeTCPUDPPorts(t, 3)
+	masterPort, secondaryPort, svrPort := ports[0], ports[1], ports[2]
 
 	corefileMaster := `example.org:` + masterPort + ` {
     bind 127.0.0.1
@@ -472,4 +471,25 @@ www    IN A    127.0.0.1
 	if len(r.Answer) != 1 {
 		t.Fatalf("Expected one RR in answer section got %d", len(r.Answer))
 	}
+}
+
+// distinctFreeTCPUDPPorts returns n distinct free ports. freeTCPUDPPort closes
+// its sockets before returning, so a later call can return the same port again.
+func distinctFreeTCPUDPPorts(t *testing.T, n int) []string {
+	t.Helper()
+	seen := make(map[int]bool, n)
+	ports := make([]string, 0, n)
+	for range 10 * n {
+		port := freeTCPUDPPort(t)
+		if seen[port] {
+			continue
+		}
+		seen[port] = true
+		ports = append(ports, strconv.Itoa(port))
+		if len(ports) == n {
+			return ports
+		}
+	}
+	t.Fatalf("could not find %d distinct free TCP/UDP ports", n)
+	return nil
 }
