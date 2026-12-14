@@ -337,7 +337,8 @@ func TestNomadSkipsNonIPAddress(t *testing.T) {
 
 // TestNomadLookupErrorIsServerFailure checks that a failed Nomad API call is
 // left to the server to answer with SERVFAIL. Writing an empty NOERROR reply
-// first would tell the client the name has no records.
+// first would tell the client the name has no records. The error must be
+// returned for the cache plugin to store the failure.
 func TestNomadLookupErrorIsServerFailure(t *testing.T) {
 	nomadServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "nomad unavailable", http.StatusInternalServerError)
@@ -362,7 +363,10 @@ func TestNomadLookupErrorIsServerFailure(t *testing.T) {
 	req := new(dns.Msg)
 	req.SetQuestion("example.default.service.nomad.", dns.TypeA)
 
-	rcode, _ := n.ServeDNS(context.Background(), w, req)
+	rcode, err := n.ServeDNS(context.Background(), w, req)
+	if err == nil {
+		t.Error("expected the lookup error to be returned, got nil")
+	}
 	if rcode != dns.RcodeServerFailure {
 		t.Errorf("expected rcode %s, got %s", dns.RcodeToString[dns.RcodeServerFailure], dns.RcodeToString[rcode])
 	}

@@ -62,7 +62,7 @@ func (n Nomad) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (
 	svcRegistrations, _, err := fetchServiceRegistrations(n, serviceName, namespace)
 	if err != nil {
 		log.Warning(err)
-		return handleServiceLookupError(ctx, namespace)
+		return handleServiceLookupError(ctx, namespace, err)
 	}
 
 	if len(svcRegistrations) == 0 {
@@ -117,10 +117,11 @@ func fetchServiceRegistrations(n Nomad, serviceName, namespace string) ([]*api.S
 }
 
 // handleServiceLookupError counts a failed Nomad lookup. It writes no reply:
-// the server answers SERVFAIL for the returned rcode.
-func handleServiceLookupError(ctx context.Context, namespace string) (int, error) {
+// the server answers SERVFAIL for the returned rcode. The error is returned too,
+// so that the cache plugin can store the failure.
+func handleServiceLookupError(ctx context.Context, namespace string, err error) (int, error) {
 	requestFailedCount.WithLabelValues(metrics.WithServer(ctx), namespace).Inc()
-	return dns.RcodeServerFailure, nil
+	return dns.RcodeServerFailure, err
 }
 
 func addServiceResponses(m *dns.Msg, svcRegistrations []*api.ServiceRegistration, header dns.RR_Header, qtype uint16, originalQName string, ttl uint32) error {
