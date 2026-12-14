@@ -125,6 +125,47 @@ jobs:
       - name: Test UDP destination views
         run: go test -race ./test -run '^TestViewServerIP'
 
+  # Same coverage as test-windows and the Windows leg of test-plugins, on
+  # ARM64. The race detector is not supported on windows/arm64, so these
+  # steps run without -race.
+  test-windows-arm64:
+    name: Test Windows ARM64
+    runs-on: windows-11-arm
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: .go-version
+        id: go
+
+      - name: Build
+        run: go build -v ./...
+
+      - name: Test
+        shell: bash
+        run: |
+          ( cd request; go test ./... )
+          ( cd core; go test ./... )
+          ( cd coremain; go test ./... )
+
+      - name: Build manual-registration mode
+        run: go build -tags=coredns_manual_registration ./...
+
+      - name: Test manual-registration mode
+        run: go test -tags=coredns_manual_registration ./core/dnsserver ./coremain
+
+      - name: Test UDP destination views
+        run: go test ./test -run '^TestViewServerIP'
+
+      - name: Test plugins
+        shell: bash
+        run: ( cd plugin; go test ./... )
+
   test-plugins:
     name: Test Plugins
     strategy:
