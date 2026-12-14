@@ -23,6 +23,13 @@ func TestSetup(t *testing.T) {
 	if err != nil {
 		t.Errorf("Expected no errors, got: %v", err)
 	}
+	c = caddy.NewTestController("dns", `template in Aaaa {
+		rcode nxdomain
+	}`)
+	err = setupTemplate(c)
+	if err != nil {
+		t.Errorf("Expected no errors, got: %v", err)
+	}
 }
 
 func TestSetupParse(t *testing.T) {

@@ -97,7 +97,7 @@ func parse(c *caddy.Controller) (*TSIGServer, error) {
 					continue
 				}
 				for _, str := range args {
-					qt, ok := dns.StringToType[str]
+					qt, ok := dns.StringToType[strings.ToUpper(str)]
 					if !ok {
 						return nil, c.Errf("unknown query type '%s'", str)
 					}
@@ -117,7 +117,7 @@ func parse(c *caddy.Controller) (*TSIGServer, error) {
 					continue
 				}
 				for _, str := range args {
-					op, ok := dns.StringToOpcode[str]
+					op, ok := dns.StringToOpcode[strings.ToUpper(str)]
 					if !ok {
 						return nil, c.Errf("unknown opcode '%s'", str)
 					}
