@@ -77,8 +77,9 @@ func keyParse(c *caddy.Controller, origins []string) ([][]Pair, error) {
 				return nil, err
 			}
 			for _, k := range ks {
-				// K<name>+<alg>+<id>.key: skip keys of zones we don't sign.
-				name, _, _ := strings.Cut(strings.TrimPrefix(filepath.Base(k), "K"), "+")
+				// K<name>+<alg>+<id>.key: skip keys of zones we don't sign. The name can hold a "+" too.
+				fields := strings.Split(strings.TrimPrefix(filepath.Base(k), "K"), "+")
+				name := strings.Join(fields[:max(1, len(fields)-2)], "+")
 				var owners []int
 				for i, origin := range origins {
 					if strings.EqualFold(dns.Fqdn(name), origin) {
@@ -108,6 +109,7 @@ func readKeyPair(public, private string) (Pair, error) {
 	if err != nil {
 		return Pair{}, err
 	}
+	defer rk.Close()
 	b, err := io.ReadAll(rk)
 	if err != nil {
 		return Pair{}, err
@@ -128,6 +130,7 @@ func readKeyPair(public, private string) (Pair, error) {
 	if err != nil {
 		return Pair{}, err
 	}
+	defer rp.Close()
 	privkey, err := dnskey.(*dns.DNSKEY).ReadPrivateKey(rp, private)
 	if err != nil {
 		return Pair{}, err

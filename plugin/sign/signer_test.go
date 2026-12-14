@@ -1,7 +1,10 @@
 package sign
 
 import (
+	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -207,5 +210,47 @@ func TestSignDS(t *testing.T) {
 	minttl := z.SOA.Minttl
 	if x := nsec[0].Header().Ttl; x != minttl {
 		t.Errorf("Expected no NSEC TTL to be %d for %s, got %d", minttl, "www.miek.nl.", x)
+	}
+}
+
+func TestSignAndLogWithoutKeysKeepsSignedFile(t *testing.T) {
+	dir := t.TempDir()
+	dbfile := filepath.Join(dir, "db.zone")
+	zone := `$TTL 30M
+@ IN SOA ns.example.com. hostmaster.example.com. ( 1282630060 4H 1H 7D 4H )
+  IN NS  ns.example.com.
+`
+	if err := os.WriteFile(dbfile, []byte(zone), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// The signature on the SOA has expired, so example.org. is due for a refresh.
+	signed := "example.org. 1800 IN RRSIG SOA 13 2 1800 20190808191936 20190717161936 59725 example.org. eU6gI1OkSEbyt\n"
+	signedfile := filepath.Join(dir, "db.example.org.signed")
+	if err := os.WriteFile(signedfile, []byte(signed), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// testdata holds only a key for miek.nl.
+	c := caddy.NewTestController("dns", fmt.Sprintf(`sign %s miek.nl example.org {
+		key directory testdata
+		directory %s
+	}`, filepath.ToSlash(dbfile), filepath.ToSlash(dir)))
+	sign, err := parse(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	why := resign(strings.NewReader(signed), time.Now().UTC())
+	if why == nil {
+		t.Fatal("expected the signed file to be due for a refresh")
+	}
+	signAndLog(sign.signers[1], why)
+
+	got, err := os.ReadFile(signedfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != signed {
+		t.Errorf("expected the signed file to be kept, it was replaced with:\n%s", got)
 	}
 }

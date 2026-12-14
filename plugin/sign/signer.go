@@ -31,6 +31,11 @@ type Signer struct {
 
 // Sign signs a zone file according to the parameters in s.
 func (s *Signer) Sign(now time.Time) (*file.Zone, error) {
+	// Without keys the result would be an unsigned zone, which must not replace a signed one.
+	if len(s.keys) == 0 {
+		return nil, fmt.Errorf("no keys to sign zone %q", s.origin)
+	}
+
 	rd, err := os.Open(s.dbfile)
 	if err != nil {
 		return nil, err

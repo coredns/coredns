@@ -70,8 +70,10 @@ sign DBFILE [ZONES...] {
    used.
 * `key` specifies the key(s) (there can be multiple) to sign the zone. If `file` is
    used the **KEY**'s filenames are used as is. If `directory` is used, *sign* will look in **DIR**
-   for `K<name>+<alg>+<id>` files. Any metadata in these files (Activate, Publish, etc.) is
-   *ignored*. These keys must also be Key Signing Keys (KSK).
+   for `K<name>+<alg>+<id>` files, and each zone is only signed with the keys whose `<name>` is that
+   zone. List keys that several zones share with `key file`. Any metadata in these files (Activate,
+   Publish, etc.) is *ignored*. These keys must also be Key Signing Keys (KSK). A zone that ends up
+   without keys is not signed, and an existing signed file for it is left in place.
 *  `directory` specifies the **DIR** where CoreDNS should save zones that have been signed.
    If not given this defaults to `/var/lib/coredns`. The zones are saved under the name
    `db.<name>.signed`. If the path is relative the path from the *root* plugin will be prepended
