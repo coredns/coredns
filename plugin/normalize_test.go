@@ -54,12 +54,19 @@ func TestZoneMatches(t *testing.T) {
 }
 
 func TestZoneContains(t *testing.T) {
-	zones := Zones([]string{"example.org."})
+	zones := Zones{"example.org."}
 	if !zones.Contains("www.example.org.") {
 		t.Errorf("Expected %v to contain %v", zones, "www.example.org.")
 	}
 	if zones.Contains("example.com.") {
-		t.Errorf("Expected %v not to contain %v", zones, "example.com.")
+		t.Errorf("Expected %v to not contain %v", zones, "example.com.")
+	}
+
+	zones = Zones{""}
+	for _, qname := range []string{"", "example.org."} {
+		if zones.Contains(qname) {
+			t.Errorf("Expected %v to not contain %v", zones, qname)
+		}
 	}
 }
 

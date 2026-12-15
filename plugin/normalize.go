@@ -42,7 +42,7 @@ func (z Zones) Matches(qname string) (zone string) {
 // Contains checks if qname is subdomain of any zone in z.
 func (z Zones) Contains(qname string) bool {
 	return slices.ContainsFunc(z, func(zname string) bool {
-		return Name(zname).Matches(qname)
+		return zname != "" && Name(zname).Matches(qname)
 	})
 }
 
