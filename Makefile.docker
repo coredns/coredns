@@ -17,6 +17,9 @@
 # export DOCKER_PASSWORD=<pass>
 # export DOCKER_LOGIN=miek
 # make VERSION=x.y.z DOCKER=miek -f Makefile.docker release docker-push
+#
+# To refresh base images and load the results into the local Docker image store:
+# make VERSION=x.y.z DOCKER=local EXTRA_DOCKER_BUILD_ARGS="--pull --load" -f Makefile.docker release
 
 ifeq (, $(shell which curl))
     $(error "No curl in $$PATH, please install")
@@ -29,7 +32,7 @@ endif
 VERSION:=
 # DOCKER is the docker image repo we need to push to.
 DOCKER:=
-# EXTRA_DOCKER_BUILD_ARGS is for docker build, such as --load or --pull
+# Optional flags passed to each docker build after the architecture-specific arguments.
 EXTRA_DOCKER_BUILD_ARGS:=
 NAME:=coredns
 GITHUB:=https://github.com/coredns/coredns/releases/download
