@@ -5,7 +5,11 @@ import (
 	"maps"
 	"net/netip"
 	"strings"
+	"time"
 
+	"github.com/coredns/coredns/plugin/pkg/log"
+
+	api "k8s.io/api/core/v1"
 	discovery "k8s.io/api/discovery/v1"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -26,6 +30,10 @@ type Endpoints struct {
 	// carry one nil pointer per slice and their addresses stay exactly
 	// as slim as before.
 	Zones map[string]string
+	// LastChangeTriggerTime is the slice's endpoints.kubernetes.io/last-change-trigger-time
+	// annotation in Unix nanoseconds, used to record the DNS programming latency.
+	// Zero if unset or invalid.
+	LastChangeTriggerTime int64
 
 	*Empty
 }
@@ -79,6 +87,8 @@ func endpointSliceToEndpoints(obj meta.Object, withZones bool) (meta.Object, err
 		Namespace: ends.GetNamespace(),
 		Index:     EndpointsKey(ends.Labels[discovery.LabelServiceName], ends.GetNamespace()),
 		Subsets:   make([]EndpointSubset, 1),
+
+		LastChangeTriggerTime: lastChangeTriggerTime(ends),
 	}
 
 	if len(ends.Ports) == 0 {
@@ -162,6 +172,27 @@ func endpointSliceToEndpoints(obj meta.Object, withZones bool) (meta.Object, err
 	return e, nil
 }
 
+// lastChangeTriggerTime returns the time in o's endpoints.kubernetes.io/last-change-trigger-time
+// annotation in Unix nanoseconds, or zero if it is unset or invalid.
+func lastChangeTriggerTime(o meta.Object) int64 {
+	stringVal, ok := o.GetAnnotations()[api.EndpointsLastChangeTriggerTime]
+	if !ok {
+		return 0
+	}
+	tt, err := time.Parse(time.RFC3339Nano, stringVal)
+	if err != nil {
+		log.Warningf("DnsProgrammingLatency cannot be calculated for Endpoints '%s/%s'; invalid %q annotation RFC3339 value of %q",
+			o.GetNamespace(), o.GetName(), api.EndpointsLastChangeTriggerTime, stringVal)
+		return 0
+	}
+	// UnixNano is undefined outside 1678-2262, which includes the zero time.
+	n := tt.UnixNano()
+	if !time.Unix(0, n).Equal(tt) {
+		return 0
+	}
+	return n
+}
+
 func endpointsliceReady(ready *bool) bool {
 	// Per API docs: a nil value indicates an unknown state. In most cases consumers
 	// should interpret this unknown state as ready.
@@ -195,6 +226,8 @@ func (e *Endpoints) DeepCopyObject() runtime.Object {
 		Index:     e.Index,
 		IndexIP:   make([]string, len(e.IndexIP)),
 		Subsets:   make([]EndpointSubset, len(e.Subsets)),
+
+		LastChangeTriggerTime: e.LastChangeTriggerTime,
 	}
 	copy(e1.IndexIP, e.IndexIP)
 	if e.Zones != nil {

@@ -145,6 +145,8 @@ func newdnsController(_ context.Context, kubeClient kubernetes.Interface, mcsCli
 		multiclusterZones: opts.multiclusterZones,
 	}
 
+	epHandler := object.LatencyHandler(cache.ResourceEventHandlerFuncs{AddFunc: dns.Add, UpdateFunc: dns.Update, DeleteFunc: dns.Delete}, dns.SvcIndex)
+
 	dns.svcLister, dns.svcController = object.NewIndexerInformer(
 		cache.ToListWatcherWithWatchListSemantics(
 			&cache.ListWatch{
@@ -156,7 +158,7 @@ func newdnsController(_ context.Context, kubeClient kubernetes.Interface, mcsCli
 		&api.Service{},
 		cache.ResourceEventHandlerFuncs{AddFunc: dns.Add, UpdateFunc: dns.Update, DeleteFunc: dns.Delete},
 		cache.Indexers{svcNameNamespaceIndex: svcNameNamespaceIndexFunc, svcIPIndex: svcIPIndexFunc, svcExtIPIndex: svcExtIPIndexFunc},
-		object.DefaultProcessor(object.ToService, nil),
+		object.ToService,
 	)
 
 	podLister, podController := object.NewIndexerInformer(
@@ -170,7 +172,7 @@ func newdnsController(_ context.Context, kubeClient kubernetes.Interface, mcsCli
 		&api.Pod{},
 		cache.ResourceEventHandlerFuncs{AddFunc: dns.Add, UpdateFunc: dns.Update, DeleteFunc: dns.Delete},
 		cache.Indexers{podIPIndex: podIPIndexFunc},
-		object.DefaultProcessor(object.ToPod, nil),
+		object.ToPod,
 	)
 	dns.podLister = podLister
 	if opts.initPodCache {
@@ -190,9 +192,9 @@ func newdnsController(_ context.Context, kubeClient kubernetes.Interface, mcsCli
 			kubeClient,
 		),
 		&discovery.EndpointSlice{},
-		cache.ResourceEventHandlerFuncs{AddFunc: dns.Add, UpdateFunc: dns.Update, DeleteFunc: dns.Delete},
+		epHandler,
 		cache.Indexers{epNameNamespaceIndex: epNameNamespaceIndexFunc, epIPIndex: epIPIndexFunc},
-		object.DefaultProcessor(epTransform, dns.EndpointSliceLatencyRecorder()),
+		epTransform,
 	)
 	dns.epLister = epLister
 	if opts.initEndpointsCache {
@@ -210,7 +212,7 @@ func newdnsController(_ context.Context, kubeClient kubernetes.Interface, mcsCli
 		&api.Namespace{},
 		cache.ResourceEventHandlerFuncs{},
 		cache.Indexers{},
-		object.DefaultProcessor(object.ToNamespace, nil),
+		object.ToNamespace,
 	)
 
 	if len(opts.multiclusterZones) > 0 {
@@ -229,9 +231,9 @@ func newdnsController(_ context.Context, kubeClient kubernetes.Interface, mcsCli
 				kubeClient,
 			),
 			&discovery.EndpointSlice{},
-			cache.ResourceEventHandlerFuncs{AddFunc: dns.Add, UpdateFunc: dns.Update, DeleteFunc: dns.Delete},
+			epHandler,
 			cache.Indexers{mcEpNameNamespaceIndex: mcEpNameNamespaceIndexFunc},
-			object.DefaultProcessor(object.EndpointSliceToMultiClusterEndpoints, dns.EndpointSliceLatencyRecorder()),
+			object.EndpointSliceToMultiClusterEndpoints,
 		)
 		dns.svcImportLister, dns.svcImportController = object.NewIndexerInformer(
 			cache.ToListWatcherWithWatchListSemantics(
@@ -244,27 +246,11 @@ func newdnsController(_ context.Context, kubeClient kubernetes.Interface, mcsCli
 			&mcs.ServiceImport{},
 			cache.ResourceEventHandlerFuncs{AddFunc: dns.Add, UpdateFunc: dns.Update, DeleteFunc: dns.Delete},
 			cache.Indexers{svcImportNameNamespaceIndex: svcImportNameNamespaceIndexFunc},
-			object.DefaultProcessor(object.ToServiceImport, nil),
+			object.ToServiceImport,
 		)
 	}
 
 	return &dns
-}
-
-func (dns *dnsControl) EndpointsLatencyRecorder() *object.EndpointLatencyRecorder {
-	return &object.EndpointLatencyRecorder{
-		ServiceFunc: func(o meta.Object) []*object.Service {
-			return dns.SvcIndex(object.ServiceKey(o.GetName(), o.GetNamespace()))
-		},
-	}
-}
-
-func (dns *dnsControl) EndpointSliceLatencyRecorder() *object.EndpointLatencyRecorder {
-	return &object.EndpointLatencyRecorder{
-		ServiceFunc: func(o meta.Object) []*object.Service {
-			return dns.SvcIndex(object.ServiceKey(o.GetLabels()[discovery.LabelServiceName], o.GetNamespace()))
-		},
-	}
 }
 
 func podIPIndexFunc(obj any) ([]string, error) {
@@ -770,16 +756,16 @@ func subsetsEquivalent(sa, sb object.EndpointSubset) bool {
 }
 
 // podModified checks if an update to a pod changes anything that is visible in
-// DNS. Pod records and the pod IP index only depend on the pod IP, so all
-// other pod status churn (conditions, container statuses, labels) does not
-// need to bump the zone serial.
+// DNS. Pod records only depend on the pod IP and on whether the pod is
+// terminating (see ipOwners), so all other pod status churn (conditions,
+// container statuses, labels) does not need to bump the zone serial.
 func podModified(oldObj, newObj any) bool {
 	oldPod, okOld := oldObj.(*object.Pod)
 	newPod, okNew := newObj.(*object.Pod)
 	if !okOld || !okNew {
 		return true
 	}
-	return !slices.Equal(oldPod.PodIPs, newPod.PodIPs)
+	return !slices.Equal(oldPod.PodIPs, newPod.PodIPs) || oldPod.Terminating != newPod.Terminating
 }
 
 // endpointsEquivalent checks if the update to an endpoint is something

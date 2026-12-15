@@ -4,12 +4,10 @@ import (
 	"time"
 
 	"github.com/coredns/coredns/plugin"
-	"github.com/coredns/coredns/plugin/pkg/log"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
-	api "k8s.io/api/core/v1"
-	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/cache"
 )
 
 var (
@@ -39,35 +37,61 @@ var (
 	DurationSinceFunc = time.Since
 )
 
-// EndpointLatencyRecorder records latency metric for endpoint objects
-type EndpointLatencyRecorder struct {
-	TT          time.Time
-	ServiceFunc func(meta.Object) []*Service
-	Services    []*Service
-}
-
-func (l *EndpointLatencyRecorder) init(o meta.Object) {
-	l.Services = l.ServiceFunc(o)
-	l.TT = time.Time{}
-	stringVal, ok := o.GetAnnotations()[api.EndpointsLastChangeTriggerTime]
-	if ok {
-		tt, err := time.Parse(time.RFC3339Nano, stringVal)
-		if err != nil {
-			log.Warningf("DnsProgrammingLatency cannot be calculated for Endpoints '%s/%s'; invalid %q annotation RFC3339 value of %q",
-				o.GetNamespace(), o.GetName(), api.EndpointsLastChangeTriggerTime, stringVal)
-			// In case of error val = time.Zero, which is ignored downstream.
-		}
-		l.TT = tt
+// LatencyHandler returns a cache.ResourceEventHandler that calls h and then
+// records the DNS programming latency of each *Endpoints or
+// *MultiClusterEndpoints with a new trigger time, once it is in the informer's
+// cache. services returns the Services with the given index key.
+//
+// Only new changes are recorded: not objects in the initial list, which
+// changed before CoreDNS started; not updates that keep the trigger time, such
+// as those a relist sends for every object; and not deletions, whose trigger
+// time is that of the object's last change.
+func LatencyHandler(h cache.ResourceEventHandler, services func(key string) []*Service) cache.ResourceEventHandler {
+	return cache.ResourceEventHandlerDetailedFuncs{
+		AddFunc: func(obj any, isInInitialList bool) {
+			h.OnAdd(obj, isInInitialList)
+			if !isInInitialList {
+				recordLatency(obj, 0, services)
+			}
+		},
+		UpdateFunc: func(oldObj, newObj any) {
+			h.OnUpdate(oldObj, newObj)
+			oldTT, _ := triggerTime(oldObj)
+			recordLatency(newObj, oldTT, services)
+		},
+		DeleteFunc: h.OnDelete,
 	}
 }
 
-func (l *EndpointLatencyRecorder) record() {
-	// Note: len(l.Services) != 1 can be a false negative if the service informer is lagging,
+// recordLatency records the latency of obj's trigger time, unless it is unset
+// or equal to oldTT.
+func recordLatency(obj any, oldTT int64, services func(key string) []*Service) {
+	tt, key := triggerTime(obj)
+	if tt == 0 || tt == oldTT {
+		return
+	}
+	observe(time.Unix(0, tt), services(key))
+}
+
+// triggerTime returns obj's last change trigger time and the index key of its
+// Service, or zero if obj is not an *Endpoints or *MultiClusterEndpoints.
+func triggerTime(obj any) (int64, string) {
+	switch e := obj.(type) {
+	case *Endpoints:
+		return e.LastChangeTriggerTime, e.Index
+	case *MultiClusterEndpoints:
+		return e.LastChangeTriggerTime, e.ServiceIndex
+	}
+	return 0, ""
+}
+
+func observe(tt time.Time, services []*Service) {
+	// Note: len(services) != 1 can be a false negative if the service informer is lagging,
 	// i.e. we may not see a recently created service. Given that services don't change very
 	// often (compared to much more frequent endpoint changes), cases when this method skips
 	// recording should be relatively rare. We intentionally accept this flaw to keep the
 	// solution simple.
-	if l.TT.IsZero() || len(l.Services) != 1 {
+	if len(services) != 1 {
 		return
 	}
 
@@ -76,9 +100,9 @@ func (l *EndpointLatencyRecorder) record() {
 	// For headless services this means the service has a selector ("headless_with_selector").
 	// For non-headless services the service kind is "cluster_ip".
 	serviceKind := "cluster_ip"
-	if l.Services[0].Headless() {
+	if services[0].Headless() {
 		serviceKind = "headless_with_selector"
 	}
 	DNSProgrammingLatency.WithLabelValues(serviceKind).
-		Observe(DurationSinceFunc(l.TT).Seconds())
+		Observe(DurationSinceFunc(tt).Seconds())
 }
