@@ -49,6 +49,9 @@ func TestSetup(t *testing.T) {
 		{"proxyproto {\nudp_session_tracking 28s notanumber\n}", true, "", "invalid max sessions", false, 0, 0},
 		{"proxyproto {\nudp_session_tracking 28s 0\n}", true, "", "invalid max sessions", false, 0, 0},
 		{"proxyproto {\nudp_session_tracking 28s -1\n}", true, "", "invalid max sessions", false, 0, 0},
+		// udp_session_tracking: non-positive TTL
+		{"proxyproto {\nudp_session_tracking 0s\n}", true, "", "invalid duration", false, 0, 0},
+		{"proxyproto {\nudp_session_tracking -28s\n}", true, "", "invalid duration", false, 0, 0},
 	}
 	for i, test := range tests {
 		c := caddy.NewTestController("dns", test.input)
