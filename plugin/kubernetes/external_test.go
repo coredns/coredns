@@ -2,6 +2,7 @@ package kubernetes
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -285,5 +286,29 @@ func TestExternalSerialNamespaceMembership(t *testing.T) {
 			t.Fatal(err)
 		}
 		waitSerialAbove(t, c, added, "deleted")
+	})
+	t.Run("burst of changes does not run ahead of the clock", func(t *testing.T) {
+		c, client := setup(t)
+		for i := range 16 {
+			n := &api.Namespace{ObjectMeta: meta.ObjectMeta{Name: fmt.Sprintf("burst-%d", i)}}
+			if _, err := client.CoreV1().Namespaces().Create(context.Background(), n, meta.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := client.CoreV1().Namespaces().Delete(context.Background(), n.Name, meta.DeleteOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Let the informer deliver the events, then check the bound.
+		time.Sleep(200 * time.Millisecond)
+		if got, now := c.Modified(ModifiedExternal), time.Now().Unix(); got > now {
+			t.Errorf("external serial %d is ahead of the clock %d", got, now)
+		}
+		// A coalesced change must be published on a later tick without another event.
+		c.extMu.Lock()
+		pending, before := c.extPending, c.extModified.Load()
+		c.extMu.Unlock()
+		if pending {
+			waitSerialAbove(t, c, before, "burst (pending bump)")
+		}
 	})
 }
