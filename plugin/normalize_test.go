@@ -31,6 +31,12 @@ func TestZoneMatches(t *testing.T) {
 		{".", []string{"org.", "."}, "."},
 		{".", []string{"org."}, ""},
 		{"example.org.", nil, ""},
+		// "." is preferred over ""
+		{"example.org.", []string{"", "."}, "."},
+		{"", []string{"", "."}, "."},
+		// "" contains nothing
+		{"", []string{""}, ""},
+		{"example.org.", []string{""}, ""},
 	}
 	for _, tc := range tcs {
 		actual := Zones(tc.zones).Matches(tc.child)

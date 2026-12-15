@@ -25,6 +25,9 @@ type Zones []string
 func (z Zones) Matches(qname string) (zone string) {
 	suffix := len(qname) + 1
 	for _, zname := range z {
+		if zname == "" {
+			continue
+		}
 		zcmp, znested, zsuffix := Name(qname).CompareRelation(zname)
 		switch {
 		case zcmp == 0:
