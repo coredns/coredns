@@ -26,13 +26,15 @@ func (z Zones) Matches(qname string) (zone string) {
 	suffix := len(qname) + 1
 	for _, zname := range z {
 		if zname == "" {
-			continue
+			continue // "" is reserved for not found
 		}
-		zcmp, znested, zsuffix := Name(qname).CompareRelation(zname)
+		zcmp, znested, zsuffix, zparity := Name(qname).compareRelation(zname)
 		switch {
-		case zcmp == 0:
+		case zcmp == 0 && zparity:
 			return zname // cannot be more specific than equal
-		case zcmp > 0 && znested && zsuffix < suffix:
+		case zcmp == 0:
+			fallthrough // keep looking for parity
+		case zcmp > 0 && znested && (zsuffix < suffix || zsuffix == suffix && zparity):
 			zone, suffix = zname, zsuffix
 		}
 	}
@@ -128,47 +130,31 @@ func (n Name) CanonicalFold() string {
 	return b.String()
 }
 
-// Compare compares domain names regardless of normalization.
-//
-// Follows DNSSEC canonical ordering (RFC 4034, Section 6.1):
-//   - `\DDD` byte is decoded before comparison
-//   - Uppercase A-Z letters are treated as if they were lowercase
-//   - Absence of octet sorts before zero value octet
-//
-// Quirks:
-//   - Trailing `\` that escapes nothing is ignored
-//   - Leading `\` in `\D` and `\DD` is ignored
-//   - Non-FQDN names are assumed to be root-terminated
-func (n Name) Compare(name string) int {
-	cmp, _, _ := n.CompareRelation(name)
-	return cmp
-}
-
-// Equal checks whether names are equal regardless of normalization.
-func (n Name) Equal(name string) bool {
-	cmp, _, _ := n.CompareRelation(name)
-	return cmp == 0
-}
-
-// CompareRelation is like [Name.Compare] but also reports how names relate:
-//   - nested is whether greater name is subdomain
-//   - n[ni:] is longest common label suffix of n and name
-func (n Name) CompareRelation(name string) (cmp int, nested bool, ni int) {
+// compareRelation returns the following facts:
+//   - cmp: n<name (<), n=name (0) or n>name (>)
+//   - nested: true if cmp!=0 and greater name is strict subdomain
+//   - suffix: n[suffix:] is largest common suffix (name[suffix:] is, generally, invalid)
+//   - parity: true if both n and name are either fqdn or non-fqdn
+func (n Name) compareRelation(name string) (cmp int, nested bool, suffix int, parity bool) {
 	var (
 		a, b         = string(n), name
 		adot, bdot   int
 		aoff, boff   int
 		alast, blast = stripTrailingBackslash(a), stripTrailingBackslash(b)
 		ac, bc       byte
+		afqdn, bfqdn bool
 	)
 
 	if adot, _ = prevDot(a, alast); alast >= 0 && alast == adot {
 		alast--
+		afqdn = true
 	}
 	if bdot, _ = prevDot(b, blast); blast >= 0 && blast == bdot {
 		blast--
+		bfqdn = true
 	}
-	ni = alast + 1
+	parity = afqdn == bfqdn
+	suffix = alast + 1
 
 	//   dot       off
 	//    ▼         ▼
@@ -198,22 +184,52 @@ func (n Name) CompareRelation(name string) (cmp int, nested bool, ni int) {
 			}
 
 			if ac != bc {
-				return int(ac) - int(bc), false, ni
+				return int(ac) - int(bc), false, suffix, parity
 			}
 		}
 
 		// Shorter label means less.
 		if cmp = (alast - aoff) - (blast - boff); cmp != 0 {
-			return cmp, false, ni
+			return cmp, false, suffix, parity
 		}
 
 		alast = adot - 1
 		blast = bdot - 1
-		ni = adot + 1
+		suffix = adot + 1
 	}
 
 	// Fewer labels means less.
-	return alast - blast, true, ni
+	return alast - blast, true, suffix, parity
+}
+
+// Compare compares domain names regardless of normalization.
+//
+// Follows DNSSEC canonical ordering (RFC 4034, Section 6.1):
+//   - `\DDD` byte is decoded before comparison
+//   - Uppercase A-Z letters are treated as if they were lowercase
+//   - Absence of octet sorts before zero value octet
+//
+// Quirks:
+//   - Trailing `\` that escapes nothing is ignored
+//   - Leading `\` in `\D` and `\DD` is ignored
+//   - Non-FQDN names are assumed to be root-terminated
+func (n Name) Compare(name string) int {
+	cmp, _, _ := n.CompareRelation(name)
+	return cmp
+}
+
+// CompareRelation is like [Name.Compare] but also reports how names relate:
+//   - nested is whether greater name is subdomain
+//   - n[suffix:] is longest common label suffix of n and name
+func (n Name) CompareRelation(name string) (cmp int, nested bool, suffix int) {
+	cmp, nested, suffix, _ = n.compareRelation(name)
+	return cmp, nested, suffix
+}
+
+// Equal checks whether names are equal regardless of normalization.
+func (n Name) Equal(name string) bool {
+	cmp, _, _ := n.CompareRelation(name)
+	return cmp == 0
 }
 
 type (
