@@ -2,7 +2,7 @@ package acl
 
 import (
 	"context"
-	"net"
+	"net/netip"
 	"strings"
 
 	"github.com/coredns/coredns/plugin"
@@ -10,7 +10,6 @@ import (
 	clog "github.com/coredns/coredns/plugin/pkg/log"
 	"github.com/coredns/coredns/request"
 
-	"github.com/infobloxopen/go-trees/iptree"
 	"github.com/miekg/dns"
 )
 
@@ -37,7 +36,7 @@ type action int
 type policy struct {
 	action action
 	qtypes map[uint16]struct{}
-	filter *iptree.Tree
+	filter *ipFilter
 }
 
 const (
@@ -118,16 +117,12 @@ func addEDE(r, m *dns.Msg, code uint16) {
 func matchWithPolicies(policies []policy, w dns.ResponseWriter, r *dns.Msg) action {
 	state := request.Request{W: w, Req: r}
 
-	var ip net.IP
-	if idx := strings.IndexByte(state.IP(), '%'); idx >= 0 {
-		ip = net.ParseIP(state.IP()[:idx])
-	} else {
-		ip = net.ParseIP(state.IP())
-	}
+	addr, _, _ := strings.Cut(state.IP(), "%")
+	ip, err := netip.ParseAddr(addr)
 
 	// if the parsing did not return a proper response then we simply return 'actionBlock' to
 	// block the query
-	if ip == nil {
+	if err != nil {
 		log.Errorf("Blocking request. Unable to parse source address: %v", state.IP())
 		return actionBlock
 	}
@@ -140,8 +135,7 @@ func matchWithPolicies(policies []policy, w dns.ResponseWriter, r *dns.Msg) acti
 			continue
 		}
 
-		_, contained := policy.filter.GetByIP(ip)
-		if !contained {
+		if !policy.filter.contains(ip) {
 			continue
 		}
 
