@@ -1,19 +1,20 @@
 name: 'Yamllint GitHub Actions'
 on:
   - pull_request
-permissions: read-all
+permissions:
+  contents: read
 jobs:
   yamllint:
     name: 'Yamllint'
     runs-on: ubuntu-latest
     steps:
       - name: 'Checkout'
-        uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332  # v4.1.7
-      - name: 'Yamllint'
-        uses: karancode/yamllint-github-action@fdef6bc189425ecc84cc4543b2674566c0827053
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          yamllint_file_or_dir: '.'
-          yamllint_strict: false
-          yamllint_comment: true
-        env:
-          GITHUB_ACCESS_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          persist-credentials: false
+      - name: 'Setup uv'
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - name: 'Yamllint'
+        run: |
+          uvx --from 'yamllint==1.38.0' yamllint .
+          echo "yamllint passed"

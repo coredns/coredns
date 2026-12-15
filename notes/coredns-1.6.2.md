@@ -13,7 +13,7 @@ The CoreDNS team has released
 This is a bug fix release, but it also features a new plugin called [*azure*](/plugins/azure).
 
 It's compiled with Go 1.12.8 that incorporates fixes for HTTP/2 that may impact you if you use
-[DoH](https://tools.ietf.org/html/rfc8484).
+[DoH](https://www.rfc-editor.org/info/rfc8484/).
 
 # Plugins
 
@@ -36,6 +36,6 @@ Miek Gieben.
 * plugin/azure: Add plugin for Azure DNS (https://github.com/coredns/coredns/pull/2945)
 * plugin/forward: Fix handling truncated responses in forward (https://github.com/coredns/coredns/pull/3110)
 * plugin/kubernetes: Don't do a zone transfer for NS requests (https://github.com/coredns/coredns/pull/3098)
-* plugin/kubernetes: fix NXDOMAIN/NODATA fallthough case (https://github.com/coredns/coredns/pull/3118)
+* plugin/kubernetes: fix NXDOMAIN/NODATA fallthrough case (https://github.com/coredns/coredns/pull/3118)
 * plugin/route53: make refresh frequency adjustable (https://github.com/coredns/coredns/pull/3083)
 * plugin/route53: Various updates (https://github.com/coredns/coredns/pull/3108)

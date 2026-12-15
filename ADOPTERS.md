@@ -1,3 +1,5 @@
+> Note: Adopters list is kept in chronological order.
+
 * [Qwilt](https://www.qwilt.com) uses CoreDNS in production, implementing a global DNS service allowing access to our ISP edge and regional locations.
 * [Infoblox](https://www.infoblox.com) uses CoreDNS in its Active Trust Cloud SaaS service, as well as for Kubernetes cluster DNS.
 * [Sky Betting & Gaming](https://engineering.skybettingandgaming.com) uses CoreDNS for Kubernetes cluster DNS.
@@ -34,3 +36,7 @@
 * [Northflank](https://northflank.com/) uses CoreDNS on all of our Kubernetes clusters across GCP, AWS, and bare-metal.
 * [PITS Global Data Recovery Services](https://www.pitsdatarecovery.net) uses CoreDNS on K8s in its highly-loaded internal infrastructure.
 * [plusserver](https://www.plusserver.com) uses CoreDNS on K8s in its plusserver Kubernetes Engine.
+* [Sophotech](https://sopho.tech) uses CoreDNS with a tuned configuration for Kubernetes deployment in production environments.
+* [goat](https://github.com/USAREUR-AF/goatcore) (USAREUR-AF), an open-source data fabric, uses CoreDNS to serve mesh-internal and site-LAN names in every environment, from zones generated from inventory.
+* [Simafri](https://www.simafri.com/en/) uses CoreDNS as the DNS server of its k3s cluster, with a template that drops AAAA answers on an IPv4-only node.
+* [Todea](https://todea.co.kr) uses CoreDNS for Kubernetes cluster DNS in its service mesh labs and demos.

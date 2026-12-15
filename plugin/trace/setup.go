@@ -2,6 +2,7 @@ package trace
 
 import (
 	"fmt"
+	"net"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +26,7 @@ func setup(c *caddy.Controller) error {
 	})
 
 	c.OnStartup(t.OnStartup)
+	c.OnShutdown(t.OnShutdown)
 
 	return nil
 }
@@ -36,8 +38,8 @@ func traceParse(c *caddy.Controller) (*trace, error) {
 	)
 
 	cfg := dnsserver.GetConfig(c)
-	if cfg.ListenHosts[0] != "" {
-		tr.serviceEndpoint = cfg.ListenHosts[0] + ":" + cfg.Port
+	if len(cfg.ListenHosts) > 0 && cfg.ListenHosts[0] != "" {
+		tr.serviceEndpoint = net.JoinHostPort(cfg.ListenHosts[0], cfg.Port)
 	}
 
 	for c.Next() { // trace
@@ -128,6 +130,13 @@ func traceParse(c *caddy.Controller) (*trace, error) {
 				if err != nil {
 					return nil, err
 				}
+				// The Zipkin HTTP reporter ticks every interval/10, and time.NewTicker
+				// panics on a non-positive duration. 0 keeps the reporter's default.
+				if tr.zipkinMaxBatchInterval < 0 || (tr.zipkinMaxBatchInterval > 0 && tr.zipkinMaxBatchInterval < 10*time.Nanosecond) {
+					return nil, c.Errf("zipkin_max_batch_interval must be 0 or at least 10ns, got '%s'", args[0])
+				}
+			default:
+				return nil, c.Errf("unknown property '%s'", c.Val())
 			}
 		}
 	}
@@ -144,7 +153,8 @@ func normalizeEndpoint(epType, ep string) (string, string, error) {
 	}
 
 	if epType == "zipkin" {
-		if !strings.Contains(ep, "http") {
+		lowerEp := strings.ToLower(ep)
+		if !strings.HasPrefix(lowerEp, "http://") && !strings.HasPrefix(lowerEp, "https://") {
 			ep = "http://" + ep + "/api/v2/spans"
 		}
 	}

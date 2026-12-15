@@ -10,13 +10,24 @@ With *dnssec*, any reply that doesn't (or can't) do DNSSEC will get signed on th
 denial of existence is implemented with NSEC black lies. Using ECDSA as an algorithm is preferred as
 this leads to smaller signatures (compared to RSA). NSEC3 is *not* supported.
 
+To generate an NSEC proof for an authoritative NODATA response (the name exists but has no records of
+the requested type), *dnssec* requires the zone's SOA to be the only record in the authority section.
+When using *forward*, the upstream server must supply that SOA.
+
+*dnssec* does not know which types a name has, so the NSEC record of such a response lists a fixed set of
+types: A, PTR, HINFO, MX, TXT, AAAA, LOC, SRV, NAPTR, CERT, SSHFP, RRSIG, NSEC, TLSA, SMIMEA, HIP, OPENPGPKEY,
+SVCB, HTTPS, SPF, URI and CAA (at the zone apex also NS, SOA, DNSKEY, CDS and CDNSKEY), minus the type that was
+asked. A validating resolver that reuses cached NSEC records ([RFC 8198](https://www.rfc-editor.org/rfc/rfc8198))
+can answer "no data" for any other type at that name without asking, so records of other types should be
+served from a zone signed ahead of time (see the *sign* plugin).
+
 This plugin can only be used once per Server Block.
 
 ## Syntax
 
 ~~~
 dnssec [ZONES... ] {
-    key file KEY...
+    key file|aws_secretsmanager KEY...
     cache_capacity CAPACITY
 }
 ~~~
@@ -49,6 +60,26 @@ used.
     * generated public key `Kexample.org+013+45330.key`
     * generated private key `Kexample.org+013+45330.private`
 
+* `key aws_secretsmanager` indicates that **KEY** secret(s) should be read from AWS Secrets Manager. Secret
+  names or ARNs may be used. After generating the keys as described in the `key file` section, you can
+  store them in AWS Secrets Manager using the following AWS CLI v2 command:
+
+  ```sh
+  aws secretsmanager create-secret --name "Kexample.org.+013+45330" \
+  --description "DNSSEC keys for example.org" \
+  --secret-string "$(jq -n --arg key "$(cat Kexample.org.+013+45330.key)" \
+  --arg private "$(cat Kexample.org.+013+45330.private)" \
+  '{key: $key, private: $private}')"
+  ```
+
+  This command reads the contents of the `.key` and `.private` files, constructs a JSON object, and stores it
+  as a new secret in AWS Secrets Manager with the specified name and description. CoreDNS will then fetch
+  the key data from AWS Secrets Manager when using the `key aws_secretsmanager` directive.
+
+  [AWS SDK for Go V2](https://docs.aws.amazon.com/sdk-for-go/v2/developer-guide/configure-auth.html) is used
+  for authentication with AWS Secrets Manager. Make sure the provided AWS credentials have the necessary
+  permissions (e.g., `secretsmanager:GetSecretValue`) to access the specified secrets in AWS Secrets Manager.
+
 * `cache_capacity` indicates the capacity of the cache. The dnssec plugin uses a cache to store
   RRSIGs. The default for **CAPACITY** is 10000.
 
@@ -70,6 +101,18 @@ Sign responses for `example.org` with the key "Kexample.org.+013+45330.key".
 example.org {
     dnssec {
         key file Kexample.org.+013+45330
+    }
+    whoami
+}
+~~~
+
+Sign responses for `example.org` with the key stored in AWS Secrets Manager under the secret name
+"Kexample.org.+013+45330".
+
+~~~
+example.org {
+    dnssec {
+        key aws_secretsmanager Kexample.org.+013+45330
     }
     whoami
 }

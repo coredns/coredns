@@ -4,7 +4,7 @@
 
 ## Synopsis
 
-*coredns* **[-conf FILE]** **[-dns.port PORT}** **[OPTION]**...
+*coredns* **[-conf FILE]** **[-dns.port PORT]** **[OPTION]**...
 
 ## Description
 
@@ -27,6 +27,9 @@ Available options:
 **-dns.port** **PORT** or **-p** **PORT**
 : override default port (53) to listen on.
 
+**-log-format** **FORMAT**
+: select the log format for the entire process, **text** (default) or **json**.
+
 **-pidfile** **FILE**
 : write PID to **FILE**.
 
@@ -38,6 +41,9 @@ Available options:
 
 **-version**
 : show version and quit.
+
+**-windows-service**
+: run as a Windows service (only available on Windows builds, default false).
 
 ## Authors
 

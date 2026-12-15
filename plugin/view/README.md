@@ -25,12 +25,22 @@ view NAME {
 
 For expression syntax and examples, see the Expressions and Examples sections.
 
+## Server Block Ordering
+
+Server blocks sharing the same zone and port are evaluated **top to bottom**. The first block whose
+view expression matches (or that has no view) handles the query. An unfiltered catch-all block
+declared *before* a filtered block will shadow it, because the catch-all matches every query.
+
+To get the expected split-DNS behavior, declare all filtered (view) blocks first and the unfiltered
+catch-all block last.
+
 ## Examples
 
 Implement CIDR based split DNS routing.  This will return a different
 answer for `test.` depending on client's IP address.  It returns ...
 * `test. 3600 IN A 1.1.1.1`, for queries with a source address in 127.0.0.0/24
 * `test. 3600 IN A 2.2.2.2`, for queries with a source address in 192.168.0.0/16
+* `test. 3600 IN AAAA 2001:0DB8::1`, for queries with a source address in 2001:0DB8::/32
 * `test. 3600 IN A 3.3.3.3`, for all others
 
 ```
@@ -49,6 +59,15 @@ answer for `test.` depending on client's IP address.  It returns ...
   }
   hosts {
     2.2.2.2 test
+  }
+}
+
+. {
+  view v6_example1 {
+    expr incidr(client_ip(), '2001:0DB8::/32')
+  }
+  hosts {
+    2001:0DB8::1 test
   }
 }
 
@@ -99,7 +118,7 @@ For example, an expression could look like:
 
 All expressions should be written to evaluate to a boolean value.
 
-See https://github.com/expr-lang/expr/blob/master/docs/Language-Definition.md as a detailed reference for valid syntax.
+See https://github.com/expr-lang/expr/blob/master/docs/language-definition.md as a detailed reference for valid syntax.
 
 ### Available Expression Functions
 
@@ -117,10 +136,15 @@ functions defined below.
 * `opcode() int`: query OPCODE
 * `port() string`: client's port
 * `proto() string`: protocol used (tcp or udp)
-* `server_ip() string`: server's IP address; for IPv6 addresses these are enclosed in brackets: `[::1]`
+* `server_ip() string`: server's destination IP address; IPv6 addresses have no brackets: `::1`
 * `server_port() string` : server's port
 * `size() int`: request size in bytes
 * `type() string`: type of the request (A, AAAA, TXT, ...)
+
+For wildcard UDP listeners, `server_ip()` uses the destination address of the individual packet
+when the operating system supplies packet information. If that information is unavailable, including
+with custom packet listeners that do not expose it, the listening address is used instead.
+With *proxyproto*, this is the transport packet's destination, not the destination claimed in the PROXY header.
 
 #### Utility Functions
 
