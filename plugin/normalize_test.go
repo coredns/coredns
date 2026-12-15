@@ -7,65 +7,65 @@ import (
 	"testing"
 )
 
-func TestZoneMatches(t *testing.T) {
+func TestZoneMatchesAndContains(t *testing.T) {
 	tcs := []struct {
 		child    string
-		zones    []string
+		zones    Zones
 		expected string
 	}{
 		// sibling that sorts lower is not a zone
-		{"b.org.", []string{"a.org."}, ""},
-		{"c.org.", []string{"a.b.org."}, ""},
+		{"b.org.", Zones{"a.org."}, ""},
+		{"c.org.", Zones{"a.b.org."}, ""},
 		// deepest proper ancestors wins
-		{"a.example.org.", []string{"example.org.", "org.", "."}, "example.org."},
-		{"a.example.org.", []string{"EXAMPLE.org.", "org."}, "EXAMPLE.org."},
-		{"example.org.", []string{"org", "."}, "org"},
+		{"a.example.org.", Zones{"example.org.", "org.", "."}, "example.org."},
+		{"a.example.org.", Zones{"EXAMPLE.org.", "org."}, "EXAMPLE.org."},
+		{"example.org.", Zones{"org", "."}, "org"},
 		// child without trailing dot
-		{"example.org", []string{"."}, "."},
-		{"example.org", []string{".", "org."}, "org."},
+		{"example.org", Zones{"."}, "."},
+		{"example.org", Zones{".", "org."}, "org."},
 		// label boundaries
-		{"example.org.", []string{"ample.org.", "org."}, "org."},
-		{`a\.b.org.`, []string{"b.org.", "org."}, "org."},
-		{"Example.ORG.", []string{"example.org.", "org."}, "example.org."},
-		{`\101xample.org.`, []string{"example.org.", "org."}, "example.org."},
-		{".", []string{"org.", "."}, "."},
-		{".", []string{"org."}, ""},
+		{"example.org.", Zones{"ample.org.", "org."}, "org."},
+		{`a\.b.org.`, Zones{"b.org.", "org."}, "org."},
+		{"Example.ORG.", Zones{"example.org.", "org."}, "example.org."},
+		{`\101xample.org.`, Zones{"example.org.", "org."}, "example.org."},
+		{".", Zones{"org.", "."}, "."},
+		{".", Zones{"org."}, ""},
 		{"example.org.", nil, ""},
 		// "." is preferred over ""
-		{"example.org.", []string{"", "."}, "."},
-		{"", []string{"", "."}, "."},
-		// "" contains nothing
-		{"", []string{""}, ""},
-		{"example.org.", []string{""}, ""},
+		{"example.org.", Zones{"", "."}, "."},
+		{"", Zones{"", "."}, "."},
+		// "" matches nothing
+		{"", Zones{""}, ""},
+		{"example.org.", Zones{""}, ""},
+		// dot-less and dot-ful matches
+		{"example.org", Zones{"org."}, "org."},
+		{"example.org.", Zones{"org"}, "org"},
+		{"example.org", Zones{"org", "org."}, "org"},
+		{"example.org.", Zones{"org", "org."}, "org."},
+		{"org", Zones{"org", "org."}, "org"},
+		{"org.", Zones{"org", "org."}, "org."},
 	}
 	for _, tc := range tcs {
-		actual := Zones(tc.zones).Matches(tc.child)
-		if actual != tc.expected {
-			t.Errorf("Expected %v, got %v", tc.expected, actual)
+		expectedContains := tc.expected != ""
+		actualMatches := tc.zones.Matches(tc.child)
+		actualContains := tc.zones.Contains(tc.child)
+
+		if actualMatches != tc.expected {
+			t.Errorf("Expected %#v.Matches(%q)=%q, got %q", tc.zones, tc.child, tc.expected, actualMatches)
+		}
+		if actualContains != expectedContains {
+			t.Errorf("Expected %#v.Contains(%q)=%v, got %v", tc.zones, tc.child, expectedContains, actualContains)
 		}
 
 		reversed := slices.Clone(tc.zones)
 		slices.Reverse(reversed)
-		actual = Zones(reversed).Matches(tc.child)
-		if actual != tc.expected {
-			t.Errorf("Expected %v, got %v", tc.expected, actual)
+		actualMatches = reversed.Matches(tc.child)
+		actualContains = reversed.Contains(tc.child)
+		if actualMatches != tc.expected {
+			t.Errorf("Expected %#v.Matches(%q)=%q, got %q", tc.zones, tc.child, tc.expected, actualMatches)
 		}
-	}
-}
-
-func TestZoneContains(t *testing.T) {
-	zones := Zones{"example.org."}
-	if !zones.Contains("www.example.org.") {
-		t.Errorf("Expected %v to contain %v", zones, "www.example.org.")
-	}
-	if zones.Contains("example.com.") {
-		t.Errorf("Expected %v to not contain %v", zones, "example.com.")
-	}
-
-	zones = Zones{""}
-	for _, qname := range []string{"", "example.org."} {
-		if zones.Contains(qname) {
-			t.Errorf("Expected %v to not contain %v", zones, qname)
+		if actualContains != expectedContains {
+			t.Errorf("Expected %#v.Contains(%q)=%v, got %v", tc.zones, tc.child, expectedContains, actualContains)
 		}
 	}
 }
