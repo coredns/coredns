@@ -126,6 +126,20 @@ func endpointSliceToEndpoints(obj meta.Object, withZones bool) (meta.Object, err
 		return e, nil
 	}
 
+	// Size Addresses and IndexIP for every ready address up front. Grown by
+	// append, their spare capacity would stay in the cache for the slice's
+	// lifetime.
+	n := 0
+	for _, end := range ends.Endpoints {
+		if endpointsliceReady(end.Conditions.Ready) {
+			n += len(end.Addresses)
+		}
+	}
+	if n > 0 {
+		e.Subsets[0].Addresses = make([]EndpointAddress, 0, n)
+		e.IndexIP = make([]string, 0, n)
+	}
+
 	for _, end := range ends.Endpoints {
 		if !endpointsliceReady(end.Conditions.Ready) {
 			continue
