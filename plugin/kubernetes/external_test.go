@@ -223,16 +223,18 @@ func testRequest(name string) request.Request {
 func TestExternalSerialNamespaceMembership(t *testing.T) {
 	const staleSerial = int64(100)
 
-	waitSerialChange := func(t *testing.T, c *dnsControl, action string) {
+	// waitSerialAbove waits until the external serial exceeds min and returns it.
+	waitSerialAbove := func(t *testing.T, c *dnsControl, min int64, action string) int64 {
 		t.Helper()
 		deadline := time.Now().Add(5 * time.Second)
 		for time.Now().Before(deadline) {
-			if c.Modified(ModifiedExternal) != staleSerial {
-				return
+			if s := c.Modified(ModifiedExternal); s > min {
+				return s
 			}
 			time.Sleep(time.Millisecond)
 		}
-		t.Errorf("external serial not updated after namespace %s", action)
+		t.Fatalf("external serial not updated after namespace %s", action)
+		return 0
 	}
 
 	setup := func(t *testing.T) (*dnsControl, kubernetes.Interface) {
@@ -256,7 +258,7 @@ func TestExternalSerialNamespaceMembership(t *testing.T) {
 		if _, err := client.CoreV1().Namespaces().Create(context.Background(), ns, meta.CreateOptions{}); err != nil {
 			t.Fatal(err)
 		}
-		waitSerialChange(t, c, "added")
+		waitSerialAbove(t, c, staleSerial, "added")
 	})
 
 	t.Run("namespace leaves selector", func(t *testing.T) {
@@ -264,11 +266,24 @@ func TestExternalSerialNamespaceMembership(t *testing.T) {
 		if _, err := client.CoreV1().Namespaces().Create(context.Background(), ns, meta.CreateOptions{}); err != nil {
 			t.Fatal(err)
 		}
-		waitSerialChange(t, c, "added")
+		// Wait for the add callback to finish so it cannot satisfy the delete wait.
+		waitSerialAbove(t, c, 0, "added")
 		c.extModified.Store(staleSerial)
 		if err := client.CoreV1().Namespaces().Delete(context.Background(), ns.Name, meta.DeleteOptions{}); err != nil {
 			t.Fatal(err)
 		}
-		waitSerialChange(t, c, "deleted")
+		waitSerialAbove(t, c, staleSerial, "deleted")
+	})
+
+	t.Run("successive changes get distinct serials", func(t *testing.T) {
+		c, client := setup(t)
+		if _, err := client.CoreV1().Namespaces().Create(context.Background(), ns, meta.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		added := waitSerialAbove(t, c, 0, "added")
+		if err := client.CoreV1().Namespaces().Delete(context.Background(), ns.Name, meta.DeleteOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		waitSerialAbove(t, c, added, "deleted")
 	})
 }

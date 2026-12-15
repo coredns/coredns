@@ -947,10 +947,18 @@ func (dns *dnsControl) updateMultiClusterModified() {
 	dns.multiClusterModified.Store(unix)
 }
 
-// updateExtModified set dns.extModified to the current time.
+// updateExtModified sets dns.extModified to the current time, but always
+// strictly advances it so that several changes within the same second still
+// yield distinct SOA serials.
 func (dns *dnsControl) updateExtModified() {
-	unix := time.Now().Unix()
-	dns.extModified.Store(unix)
+	now := time.Now().Unix()
+	for {
+		old := dns.extModified.Load()
+		next := max(now, old+1)
+		if dns.extModified.CompareAndSwap(old, next) {
+			return
+		}
+	}
 }
 
 var errObj = errors.New("obj was not of the correct type")
