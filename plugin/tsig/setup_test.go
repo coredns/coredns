@@ -121,6 +121,13 @@ key "name2.key." {
 			expectedSecrets: secrets,
 		},
 		{
+			input:           "tsig {\n " + secretConfig.String() + " \n require None Reserved \n}",
+			expectedZones:   []string{"."},
+			expectedQTypes:  qTypes{dns.TypeNone: {}, dns.TypeReserved: {}},
+			expectedOpCodes: defaultOpCodes,
+			expectedSecrets: secrets,
+		},
+		{
 			input:     "tsig {\n blah \n}",
 			shouldErr: true,
 		},
@@ -134,6 +141,10 @@ key "name2.key." {
 		},
 		{
 			input:     "tsig {\n require invalid-qtype \n}",
+			shouldErr: true,
+		},
+		{
+			input:     "tsig {\n require A none \n}",
 			shouldErr: true,
 		},
 		{

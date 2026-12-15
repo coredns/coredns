@@ -41,6 +41,11 @@ func TestSetupParse(t *testing.T) {
 	}{
 		// parse errors
 		{`template`, true},
+		{
+			`template IN none {
+			}`,
+			true,
+		},
 		{`template X`, true},
 		{`template ANY`, true},
 		{`template ANY X`, true},
@@ -111,6 +116,16 @@ func TestSetupParse(t *testing.T) {
 		{
 			`template ANY ANY {
 
+			}`,
+			false,
+		},
+		{
+			`template IN None {
+			}`,
+			false,
+		},
+		{
+			`template IN Reserved {
 			}`,
 			false,
 		},
