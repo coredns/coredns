@@ -20,7 +20,7 @@ import (
 // Zones represents a lists of zone names.
 type Zones []string
 
-// Matches finds most specific zone that qname is subdomain of.
+// Matches finds most specific zone that qname is non-strict subdomain of.
 // Empty string signals not found condition.
 func (z Zones) Matches(qname string) (zone string) {
 	suffix := len(qname) + 1
@@ -41,7 +41,7 @@ func (z Zones) Matches(qname string) (zone string) {
 	return zone
 }
 
-// Contains checks if qname is subdomain of any zone in z.
+// Contains checks if qname is non-strict subdomain of any zone in z.
 func (z Zones) Contains(qname string) bool {
 	return slices.ContainsFunc(z, func(zname string) bool {
 		return zname != "" && Name(zname).Matches(qname)
@@ -65,11 +65,16 @@ func (z Zones) Normalize() {
 // names. Use sparingly.
 type Name string
 
-// Matches checks to see if other is a subdomain (or the same domain) of n.
-// This method assures that names can be easily and consistently matched.
+// Matches checks whether child is non-strict subdomain of n.
 func (n Name) Matches(child string) bool {
 	cmp, nested, _ := n.CompareRelation(child)
 	return cmp == 0 || cmp < 0 && nested
+}
+
+// Contains checks whether child is strict subdomain of n.
+func (n Name) Contains(child string) bool {
+	cmp, nested, _ := n.CompareRelation(child)
+	return cmp < 0 && nested
 }
 
 // Normalize is equivalent to [Name.NormalizeEscape], [Name.NormalizeFold] and [dns.Fqdn].
