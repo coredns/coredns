@@ -72,29 +72,27 @@ func (n Name) Matches(child string) bool {
 	return cmp == 0 || cmp < 0 && nested
 }
 
-// Normalize is equivalent to [dns.Fqdn] followed by [Name.CanonicalEscape] and [Name.CanonicalFold].
+// Normalize is equivalent to [Name.NormalizeEscape], [Name.NormalizeFold] and [dns.Fqdn].
 //
 // Normalized names can be compared directly by value.
 func (n Name) Normalize() string {
-	// ToLower is safe to use after CanonicalEscape.
-	return strings.ToLower(canonicalEscape(string(n), true))
+	return normalizeEscape(string(n), true, true)
 }
 
-// CanonicalEscape brings escape sequences to match presentation form as decoded from wire.
-// It does not validate n, use [dns.IsDomainName] for untrusted input.
+// NormalizeEscape brings escape sequences to match presentation form as decoded from wire by [miekg/dns].
 //
-//	Name(`café`).CanonicalEscape() == `caf\195\169`
-//	Name(`ex\a\m\ple`).CanonicalEscape() == `example`
-//	Name(`\065BC`).CanonicalEscape() == `ABC`
-func (n Name) CanonicalEscape() string {
-	return canonicalEscape(string(n), false)
+//	Name(`café`).NormalizeEscape() == `caf\195\169`
+//	Name(`ex\a\m\ple`).NormalizeEscape() == `example`
+//	Name(`\065BC`).NormalizeEscape() == `ABC`
+func (n Name) NormalizeEscape() string {
+	return normalizeEscape(string(n), false, false)
 }
 
-// CanonicalFold folds A-Z to a-z. Escaped form is covered and preserved.
+// NormalizeFold folds A-Z to a-z with \DDD bytes covered and form preserved.
 //
-//	Name(`CAFÉ.eXaMpLe`).CanonicalFold() == `cafÉ.example`
-//	Name(`\069x\065mple`).CanonicalFold() == `\101x\097mple`
-func (n Name) CanonicalFold() string {
+//	Name(`CAFÉ.eXaMpLe`).NormalizeFold() == `cafÉ.example`
+//	Name(`\069x\065mple`).NormalizeFold() == `\101x\097mple`
+func (n Name) NormalizeFold() string {
 	var (
 		s    = string(n)
 		last = len(s) - 1
@@ -130,76 +128,11 @@ func (n Name) CanonicalFold() string {
 	return b.String()
 }
 
-// compareRelation returns the following facts:
-//   - cmp: n<name (<), n=name (0) or n>name (>)
-//   - nested: true if cmp!=0 and greater name is strict subdomain
-//   - suffix: n[suffix:] is largest common suffix (name[suffix:] is, generally, invalid)
-//   - parity: true if both n and name are either fqdn or non-fqdn
-func (n Name) compareRelation(name string) (cmp int, nested bool, suffix int, parity bool) {
-	var (
-		a, b         = string(n), name
-		adot, bdot   int
-		aoff, boff   int
-		alast, blast = stripTrailingBackslash(a), stripTrailingBackslash(b)
-		ac, bc       byte
-		afqdn, bfqdn bool
-	)
-
-	if adot, _ = prevDot(a, alast); alast >= 0 && alast == adot {
-		alast--
-		afqdn = true
-	}
-	if bdot, _ = prevDot(b, blast); blast >= 0 && blast == bdot {
-		blast--
-		bfqdn = true
-	}
-	parity = afqdn == bfqdn
-	suffix = alast + 1
-
-	//   dot       off
-	//    ▼         ▼
-	//  my.exampledomain.com.
-	//     ▲           ▲
-	//   first        last
-
-	for alast >= 0 && blast >= 0 {
-		adot, aoff = prevDot(a, alast)
-		bdot, boff = prevDot(b, blast)
-
-		for aoff <= alast && boff <= blast {
-			ac, aoff = a[aoff], aoff+1
-			if ac == '\\' {
-				ac, aoff = nextEscapedByte(a, aoff, alast)
-			}
-			if ac-'A' < 26 {
-				ac |= 0x20
-			}
-
-			bc, boff = b[boff], boff+1
-			if bc == '\\' {
-				bc, boff = nextEscapedByte(b, boff, blast)
-			}
-			if bc-'A' < 26 {
-				bc |= 0x20
-			}
-
-			if ac != bc {
-				return int(ac) - int(bc), false, suffix, parity
-			}
-		}
-
-		// Shorter label means less.
-		if cmp = (alast - aoff) - (blast - boff); cmp != 0 {
-			return cmp, false, suffix, parity
-		}
-
-		alast = adot - 1
-		blast = bdot - 1
-		suffix = adot + 1
-	}
-
-	// Fewer labels means less.
-	return alast - blast, true, suffix, parity
+// NormalizeEscapeAndFold is equivalent to [Name.NormalizeEscape] followed by [Name.NormalizeFold].
+//
+//	Name(`\065BC`).NormalizeEscapeAndFold() == `abc`
+func (n Name) NormalizeEscapeAndFold() string {
+	return normalizeEscape(string(n), true, false)
 }
 
 // Compare compares domain names regardless of normalization.
@@ -374,22 +307,22 @@ func OriginsFromArgsOrServerBlock(args, serverblock []string) []string {
 }
 
 var (
-	canonicalEscapes [256]string   // presentation form miekg/dns gives each wire byte
-	canonicalDDDFold = [26]string{ // e.g. "\067" -> canonicalDDDFold[67 - 65] -> "\099"
+	normalizedEscapes [256]string   // presentation form miekg/dns gives each wire byte
+	canonicalDDDFold  = [26]string{ // e.g. "\067" -> canonicalDDDFold[67 - 65] -> "\099"
 		`\097`, `\098`, `\099`, `\100`, `\101`, `\102`, `\103`, `\104`, `\105`, `\106`, `\107`, `\108`, `\109`,
 		`\110`, `\111`, `\112`, `\113`, `\114`, `\115`, `\116`, `\117`, `\118`, `\119`, `\120`, `\121`, `\122`,
 	}
 )
 
 func init() {
-	for b := range canonicalEscapes {
+	for b := range normalizedEscapes {
 		s, _, _ := dns.UnpackDomainName([]byte{1, byte(b), 0}, 0)
-		canonicalEscapes[b] = s[:len(s)-1]
+		normalizedEscapes[b] = s[:len(s)-1]
 	}
 }
 
-// nextCanonicalByte returns canonical form of each byte in string.
-func nextCanonicalByte(s string, off, last int) (string, int) {
+// nextNormalmizedByte returns normalized form of each byte in string.
+func nextNormalmizedByte(s string, off, last int) (string, int) {
 	c := s[off]
 	off++
 	switch c {
@@ -399,7 +332,7 @@ func nextCanonicalByte(s string, off, last int) (string, int) {
 		c, off = nextEscapedByte(s, off, last)
 		fallthrough
 	default:
-		return canonicalEscapes[c], off
+		return normalizedEscapes[c], off
 	}
 }
 
@@ -446,9 +379,11 @@ func nextEscapedByte(s string, off, last int) (byte, int) {
 	return s[off], off + 1
 }
 
-// canonicalEscape ensures all escapes follow miekg/dns's presentation form
-// and, optionally, FQDNness.
-func canonicalEscape(n string, fqdn bool) string {
+// normalizeEscape ensures:
+//   - Escapes follow decoding by [miekg/dns]
+//   - fold: Fold A-Z to a-z
+//   - fqdn: append . if needed
+func normalizeEscape(n string, fold bool, fqdn bool) string {
 	var (
 		last = stripTrailingBackslash(n)
 		b    strings.Builder // allocated only if there are substitutions
@@ -457,15 +392,23 @@ func canonicalEscape(n string, fqdn bool) string {
 		off  int
 	)
 	for j := 0; j <= last; j = off {
-		cb, off = nextCanonicalByte(n, j, last)
-		if cb == n[j:off] {
-			continue // matches canonical form
+		cb, off = nextNormalmizedByte(n, j, last)
+		if fold && len(cb) == 1 && cb[0]-'A' < 26 {
+			cb = normalizedEscapes[cb[0]|0x20] // lookup to avoid allocation
+		} else if cb == n[j:off] {
+			continue // matched normalized form
 		}
 		if b.Cap() == 0 {
 			b.Grow(len(n) + 1)
 		}
-		b.WriteString(n[i:j])
-		b.WriteString(cb)
+		if i < j {
+			b.WriteString(n[i:j])
+		}
+		if len(cb) == 1 {
+			b.WriteByte(cb[0])
+		} else {
+			b.WriteString(cb)
+		}
 		i = off
 	}
 
@@ -479,4 +422,76 @@ func canonicalEscape(n string, fqdn bool) string {
 	b.WriteString(n[i : last+1])
 	b.WriteString(dot)
 	return b.String()
+}
+
+// compareRelation returns the following facts:
+//   - cmp: n<name (<), n=name (0) or n>name (>)
+//   - nested: true if cmp!=0 and greater name is strict subdomain
+//   - suffix: n[suffix:] is largest common suffix (name[suffix:] is, generally, invalid)
+//   - parity: true if both n and name are either fqdn or non-fqdn
+func (n Name) compareRelation(name string) (cmp int, nested bool, suffix int, parity bool) {
+	var (
+		a, b         = string(n), name
+		adot, bdot   int
+		aoff, boff   int
+		alast, blast = stripTrailingBackslash(a), stripTrailingBackslash(b)
+		ac, bc       byte
+		afqdn, bfqdn bool
+	)
+
+	if adot, _ = prevDot(a, alast); alast >= 0 && alast == adot {
+		alast--
+		afqdn = true
+	}
+	if bdot, _ = prevDot(b, blast); blast >= 0 && blast == bdot {
+		blast--
+		bfqdn = true
+	}
+	parity = afqdn == bfqdn
+	suffix = alast + 1
+
+	//   dot       off
+	//    ▼         ▼
+	//  my.exampledomain.com.
+	//     ▲           ▲
+	//   first        last
+
+	for alast >= 0 && blast >= 0 {
+		adot, aoff = prevDot(a, alast)
+		bdot, boff = prevDot(b, blast)
+
+		for aoff <= alast && boff <= blast {
+			ac, aoff = a[aoff], aoff+1
+			if ac == '\\' {
+				ac, aoff = nextEscapedByte(a, aoff, alast)
+			}
+			if ac-'A' < 26 {
+				ac |= 0x20
+			}
+
+			bc, boff = b[boff], boff+1
+			if bc == '\\' {
+				bc, boff = nextEscapedByte(b, boff, blast)
+			}
+			if bc-'A' < 26 {
+				bc |= 0x20
+			}
+
+			if ac != bc {
+				return int(ac) - int(bc), false, suffix, parity
+			}
+		}
+
+		// Shorter label means less.
+		if cmp = (alast - aoff) - (blast - boff); cmp != 0 {
+			return cmp, false, suffix, parity
+		}
+
+		alast = adot - 1
+		blast = bdot - 1
+		suffix = adot + 1
+	}
+
+	// Fewer labels means less.
+	return alast - blast, true, suffix, parity
 }
