@@ -74,6 +74,36 @@ func BenchmarkController(b *testing.B) {
 	}
 }
 
+func TestSvcIndex(t *testing.T) {
+	ctx := context.Background()
+	k := kubernetesWithFakeClient(ctx, "10.0.0.0/30", false, "all")
+
+	go k.APIConn.Run()
+	defer k.APIConn.Stop()
+	for !k.APIConn.HasSynced() {
+		time.Sleep(time.Millisecond)
+	}
+
+	tests := []struct {
+		idx  string
+		want string
+	}{
+		{object.ServiceKey("svc1", "testns"), "svc1"},
+		{object.ServiceKey("svc1", "otherns"), ""},
+		{object.ServiceKey("missing", "testns"), ""},
+		{"svc1", ""},
+	}
+	for _, tc := range tests {
+		svcs := k.APIConn.SvcIndex(tc.idx)
+		switch {
+		case tc.want == "" && len(svcs) != 0:
+			t.Errorf("SvcIndex(%q) = %v, want none", tc.idx, svcs)
+		case tc.want != "" && (len(svcs) != 1 || svcs[0].Name != tc.want || svcs[0].Namespace != "testns"):
+			t.Errorf("SvcIndex(%q) = %v, want %s in testns", tc.idx, svcs, tc.want)
+		}
+	}
+}
+
 func TestEndpointsDisabled(t *testing.T) {
 	ctx := context.Background()
 	k := kubernetesWithFakeClient(ctx, "10.0.0.0/30", false, "headless")

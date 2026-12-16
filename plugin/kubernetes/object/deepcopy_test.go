@@ -73,7 +73,6 @@ func deepCopyCases() []struct {
 			Version:      "1",
 			Name:         "svc1",
 			Namespace:    "testns",
-			Index:        ServiceKey("svc1", "testns"),
 			ClusterIPs:   []string{"10.0.0.1"},
 			Type:         api.ServiceTypeClusterIP,
 			ExternalName: "coredns.io",

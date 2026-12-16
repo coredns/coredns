@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,7 +28,6 @@ import (
 
 const (
 	podIPIndex                  = "PodIP"
-	svcNameNamespaceIndex       = "ServiceNameNamespace"
 	svcIPIndex                  = "ServiceIP"
 	svcExtIPIndex               = "ServiceExternalIP"
 	epNameNamespaceIndex        = "EndpointNameNamespace"
@@ -157,7 +157,7 @@ func newdnsController(_ context.Context, kubeClient kubernetes.Interface, mcsCli
 		),
 		&api.Service{},
 		cache.ResourceEventHandlerFuncs{AddFunc: dns.Add, UpdateFunc: dns.Update, DeleteFunc: dns.Delete},
-		cache.Indexers{svcNameNamespaceIndex: svcNameNamespaceIndexFunc, svcIPIndex: svcIPIndexFunc, svcExtIPIndex: svcExtIPIndexFunc},
+		cache.Indexers{svcIPIndex: svcIPIndexFunc, svcExtIPIndex: svcExtIPIndexFunc},
 		object.ToService,
 	)
 
@@ -281,14 +281,6 @@ func svcExtIPIndexFunc(obj any) ([]string, error) {
 	idx := make([]string, len(svc.ExternalIPs))
 	copy(idx, svc.ExternalIPs)
 	return idx, nil
-}
-
-func svcNameNamespaceIndexFunc(obj any) ([]string, error) {
-	s, ok := obj.(*object.Service)
-	if !ok {
-		return nil, errObj
-	}
-	return []string{s.Index}, nil
 }
 
 func epNameNamespaceIndexFunc(obj any) ([]string, error) {
@@ -536,20 +528,23 @@ func (dns *dnsControl) PodIndex(ip string) (pods []*object.Pod) {
 	return pods
 }
 
-func (dns *dnsControl) SvcIndex(idx string) (svcs []*object.Service) {
-	os, err := dns.svcLister.ByIndex(svcNameNamespaceIndex, idx)
-	if err != nil {
+// SvcIndex returns the Service with the key idx, as built by object.ServiceKey.
+// A Service's name and namespace identify it, so it is looked up by its store
+// key instead of through an index of its own.
+func (dns *dnsControl) SvcIndex(idx string) []*object.Service {
+	name, namespace, ok := strings.Cut(idx, ".")
+	if !ok {
 		return nil
 	}
-	svcs = make([]*object.Service, 0, len(os))
-	for _, o := range os {
-		s, ok := o.(*object.Service)
-		if !ok {
-			continue
-		}
-		svcs = append(svcs, s)
+	o, exists, err := dns.svcLister.GetByKey(namespace + "/" + name)
+	if err != nil || !exists {
+		return nil
 	}
-	return svcs
+	s, ok := o.(*object.Service)
+	if !ok {
+		return nil
+	}
+	return []*object.Service{s}
 }
 
 func (dns *dnsControl) SvcIndexReverse(ip string) (svcs []*object.Service) {

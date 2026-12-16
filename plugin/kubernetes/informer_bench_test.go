@@ -67,7 +67,7 @@ func BenchmarkInformerInitialSync(b *testing.B) {
 				s.Spec.ClusterIP, s.Spec.ClusterIPs = ip, []string{ip}
 			},
 			convert:  object.ToService,
-			indexers: cache.Indexers{svcNameNamespaceIndex: svcNameNamespaceIndexFunc, svcIPIndex: svcIPIndexFunc, svcExtIPIndex: svcExtIPIndexFunc},
+			indexers: cache.Indexers{svcIPIndex: svcIPIndexFunc, svcExtIPIndex: svcExtIPIndexFunc},
 		},
 		{
 			name: "EndpointSlice", n: 5000, objType: &discovery.EndpointSlice{}, template: benchEndpointSlice(),
