@@ -2,6 +2,7 @@ package cidr
 
 import (
 	"net"
+	"slices"
 	"testing"
 )
 
@@ -32,6 +33,27 @@ func TestSplit(t *testing.T) {
 				t.Errorf("Test %d, expected %s, got %s", i, tc.expected[j], nets[j])
 			}
 		}
+	}
+}
+
+// TestSplitManualIPNet covers networks that don't come from net.ParseCIDR.
+func TestSplitManualIPNet(t *testing.T) {
+	tests := []struct {
+		name     string
+		in       *net.IPNet
+		expected []string
+	}{
+		{"host bits", &net.IPNet{IP: net.IP{192, 168, 1, 1}, Mask: net.CIDRMask(23, 32)}, []string{"192.168.0.0/24", "192.168.1.0/24"}},
+		{"16-byte IPv4", &net.IPNet{IP: net.ParseIP("192.168.0.0"), Mask: net.CIDRMask(23, 32)}, []string{"192.168.0.0/24", "192.168.1.0/24"}},
+		{"16-byte IPv4 with host bits", &net.IPNet{IP: net.ParseIP("192.168.1.1"), Mask: net.CIDRMask(23, 32)}, []string{"192.168.0.0/24", "192.168.1.0/24"}},
+		{"IPv6 host bits", &net.IPNet{IP: net.ParseIP("2001:db9::1"), Mask: net.CIDRMask(31, 128)}, []string{"2001:db8::/32", "2001:db9::/32"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Split(tc.in); !slices.Equal(got, tc.expected) {
+				t.Errorf("Expected %v, got %v", tc.expected, got)
+			}
+		})
 	}
 }
 

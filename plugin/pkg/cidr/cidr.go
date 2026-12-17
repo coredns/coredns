@@ -39,9 +39,11 @@ func nets(network *net.IPNet, newPrefixLen int) []*net.IPNet {
 	prefixLen, bits := network.Mask.Size()
 	mask := net.CIDRMask(newPrefixLen, bits)
 	idx, shift := (newPrefixLen-1)/8, (8-newPrefixLen%8)%8
+	// Clear host bits and match the IP length to the mask, in case network isn't from net.ParseCIDR.
+	base := network.IP.Mask(network.Mask)
 	nets := make([]*net.IPNet, 1<<(newPrefixLen-prefixLen))
 	for i := range nets {
-		ip := slices.Clone(network.IP)
+		ip := slices.Clone(base)
 		ip[idx] |= byte(i) << shift
 		nets[i] = &net.IPNet{IP: ip, Mask: mask}
 	}
