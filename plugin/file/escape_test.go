@@ -51,3 +51,19 @@ func TestLookupOwnerNameWithDecimalEscape(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// TestInsertApexWithRawOrigin covers non-normalized origins.
+func TestInsertApexWithRawOrigin(t *testing.T) {
+	const db = `@ 60 IN SOA ns1.example. root.example. 1 7200 3600 1209600 3600
+@ 60 IN NS  ns1.example.
+`
+	for _, origin := range []string{"Campus.EDU.", `A@b.example.`} {
+		zone, err := Parse(strings.NewReader(db), origin, "stdin", 0)
+		if err != nil {
+			t.Fatalf("%s: Parse: %v", origin, err)
+		}
+		if len(zone.NS) != 1 {
+			t.Errorf("%s: expected apex NS to be recognized, got %d", origin, len(zone.NS))
+		}
+	}
+}

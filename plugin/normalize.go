@@ -165,6 +165,8 @@ func (n Name) CompareRelation(name string) (cmp int, nested bool, suffix int) {
 }
 
 // Equal checks whether names are equal regardless of normalization.
+//
+// If both n and name are known to normalized (see [Name.Normalize]), it's safe and faster to compare directly by value.
 func (n Name) Equal(name string) bool {
 	cmp, _, _ := n.CompareRelation(name)
 	return cmp == 0
