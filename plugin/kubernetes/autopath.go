@@ -53,27 +53,19 @@ func (k *Kubernetes) AutoPath(state request.Request) []string {
 	return search
 }
 
-// podWithIP returns the pod that sent a query from ip, preferring a running pod
-// to terminating ones. It returns nil if no pod or more than one pod can be the
-// sender. That is the case for a node's IP while several hostNetwork pods run
-// on the node: the query may come from any of them, or from the node itself.
+// podWithIP returns the pod that sent a query from ip. It returns nil if no pod
+// or more than one pod can be the sender, and for hostNetwork pods: they share
+// the node's IP with each other and with the node's own processes, so a query
+// from that IP can't be attributed to a pod.
 func (k *Kubernetes) podWithIP(ip string) *object.Pod {
 	if k.podMode != podModeVerified {
 		return nil
 	}
 	ps := ipOwners(k.APIConn.PodIndex(ip))
-	skipTerminating := slices.ContainsFunc(ps, running)
-	var pod *object.Pod
-	for _, p := range ps {
-		if skipTerminating && p.Terminating {
-			continue
-		}
-		if pod != nil {
-			return nil
-		}
-		pod = p
+	if len(ps) != 1 || ps[0].HostNetwork {
+		return nil
 	}
-	return pod
+	return ps[0]
 }
 
 // ipOwners returns the pods in ps, which all hold one IP, that own it. A
