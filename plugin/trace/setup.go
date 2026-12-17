@@ -112,6 +112,12 @@ func traceParse(c *caddy.Controller) (*trace, error) {
 				if err != nil {
 					return nil, err
 				}
+				// The Zipkin HTTP reporter drops spans past the backlog by
+				// slicing the batch, so a negative size panics there. 0
+				// keeps the reporter's default.
+				if tr.zipkinMaxBacklogSize < 0 {
+					return nil, c.Errf("zipkin_max_backlog_size must not be negative, got '%s'", args[0])
+				}
 			case "zipkin_max_batch_size":
 				args := c.RemainingArgs()
 				if len(args) != 1 {
@@ -120,6 +126,9 @@ func traceParse(c *caddy.Controller) (*trace, error) {
 				tr.zipkinMaxBatchSize, err = strconv.Atoi(args[0])
 				if err != nil {
 					return nil, err
+				}
+				if tr.zipkinMaxBatchSize < 0 {
+					return nil, c.Errf("zipkin_max_batch_size must not be negative, got '%s'", args[0])
 				}
 			case "zipkin_max_batch_interval":
 				args := c.RemainingArgs()
