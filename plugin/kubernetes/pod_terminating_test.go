@@ -32,7 +32,7 @@ func (c *podsConnector) PodIndex(ip string) []*object.Pod { return c.dns.PodInde
 // TestTerminatingPodLookups checks that a terminating pod still answers for
 // its IP unless a running pod holds it too, that a terminating hostNetwork
 // pod keeps answering for its node's IP, and that podWithIP finds no client
-// pod when more than one pod can be the sender.
+// pod for a node's IP or when more than one pod can be the sender.
 func TestTerminatingPodLookups(t *testing.T) {
 	draining := &object.Pod{Name: "draining", Namespace: "ns1", PodIPs: []string{"10.0.0.1"}, Terminating: true}
 	stale := &object.Pod{Name: "stale", Namespace: "ns1", PodIPs: []string{"10.0.0.2"}, Terminating: true}
@@ -41,11 +41,12 @@ func TestTerminatingPodLookups(t *testing.T) {
 	hostRunning := &object.Pod{Name: "host-running", Namespace: "ns2", PodIPs: []string{"192.168.0.1"}, HostNetwork: true}
 	hostAgent := &object.Pod{Name: "host-agent", Namespace: "ns1", PodIPs: []string{"192.168.0.2"}, HostNetwork: true}
 	hostProxy := &object.Pod{Name: "host-proxy", Namespace: "ns2", PodIPs: []string{"192.168.0.2"}, HostNetwork: true}
+	hostOnly := &object.Pod{Name: "host-only", Namespace: "ns1", PodIPs: []string{"192.168.0.3"}, HostNetwork: true}
 	staleA := &object.Pod{Name: "stale-a", Namespace: "ns1", PodIPs: []string{"10.0.0.3"}, Terminating: true}
 	staleB := &object.Pod{Name: "stale-b", Namespace: "ns2", PodIPs: []string{"10.0.0.3"}, Terminating: true}
 	k := &Kubernetes{
 		podMode: podModeVerified,
-		APIConn: newPodsConnector(t, draining, stale, reuser, hostDraining, hostRunning, hostAgent, hostProxy, staleA, staleB),
+		APIConn: newPodsConnector(t, draining, stale, reuser, hostDraining, hostRunning, hostAgent, hostProxy, hostOnly, staleA, staleB),
 	}
 
 	tests := []struct {
@@ -59,16 +60,19 @@ func TestTerminatingPodLookups(t *testing.T) {
 		// The IP was reused: the terminating pod no longer answers for it.
 		{"10.0.0.2", reuser, "ns1", false},
 		{"10.0.0.2", reuser, "ns2", true},
-		// A draining hostNetwork pod keeps answering for its node's IP, but
-		// podWithIP prefers the running pod.
-		{"192.168.0.1", hostRunning, "ns1", true},
-		{"192.168.0.1", hostRunning, "ns2", true},
+		// A draining hostNetwork pod keeps answering for its node's IP. It
+		// may still send queries too, so podWithIP doesn't pick the running pod.
+		{"192.168.0.1", nil, "ns1", true},
+		{"192.168.0.1", nil, "ns2", true},
 		// Several hostNetwork pods run on the node: the query may come from any
 		// of them or from the node itself, so podWithIP finds no client pod.
 		// Each pod still answers for the IP in its namespace.
 		{"192.168.0.2", nil, "ns1", true},
 		{"192.168.0.2", nil, "ns2", true},
 		{"192.168.0.2", nil, "ns3", false},
+		// A single hostNetwork pod still shares the IP with the node itself.
+		{"192.168.0.3", nil, "ns1", true},
+		{"192.168.0.3", nil, "ns2", false},
 		// Only terminating pods hold the IP, and there are two of them.
 		{"10.0.0.3", nil, "ns1", true},
 		{"10.0.0.3", nil, "ns2", true},
