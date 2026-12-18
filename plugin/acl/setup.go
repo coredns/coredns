@@ -8,22 +8,12 @@ import (
 	"github.com/coredns/coredns/core/dnsserver"
 	"github.com/coredns/coredns/plugin"
 
-	"github.com/infobloxopen/go-trees/iptree"
 	"github.com/miekg/dns"
 )
 
 const pluginName = "acl"
 
 func init() { plugin.Register(pluginName, setup) }
-
-func newDefaultFilter() *iptree.Tree {
-	defaultFilter := iptree.NewTree()
-	_, IPv4All, _ := net.ParseCIDR("0.0.0.0/0")
-	_, IPv6All, _ := net.ParseCIDR("::/0")
-	defaultFilter.InplaceInsertNet(IPv4All, struct{}{})
-	defaultFilter.InplaceInsertNet(IPv6All, struct{}{})
-	return defaultFilter
-}
 
 func setup(c *caddy.Controller) error {
 	a, err := parse(c)
@@ -64,7 +54,7 @@ func parse(c *caddy.Controller) (ACL, error) {
 			}
 
 			p.qtypes = make(map[uint16]struct{})
-			p.filter = iptree.NewTree()
+			p.filter = newIPFilter()
 
 			hasTypeSection := false
 			hasNetSection := false
@@ -113,7 +103,7 @@ func parse(c *caddy.Controller) (ACL, error) {
 						if err != nil {
 							return a, c.Errf("illegal CIDR notation %q", token)
 						}
-						p.filter.InplaceInsertNet(source, struct{}{})
+						p.filter.insertNet(source)
 					}
 				default:
 					return a, c.Errf("unexpected token %q; expect 'type | net'", section)

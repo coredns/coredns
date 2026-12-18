@@ -2,6 +2,8 @@ package acl
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/coredns/caddy"
@@ -649,6 +651,57 @@ func TestACLResponseEDNS(t *testing.T) {
 			}
 			if opt.Do() != tt.do {
 				t.Errorf("response DO bit = %v, want %v", opt.Do(), tt.do)
+			}
+		})
+	}
+}
+
+func BenchmarkMatchWithPolicies(b *testing.B) {
+	var large strings.Builder
+	large.WriteString("acl {\n\tblock net")
+	for i := range 1000 {
+		fmt.Fprintf(&large, " 10.%d.%d.0/24", i/256, i%256)
+	}
+	large.WriteString("\n\tallow net *\n}")
+
+	var mixed strings.Builder
+	mixed.WriteString("acl {\n\tblock net")
+	for bits := 8; bits <= 24; bits++ {
+		fmt.Fprintf(&mixed, " 100.%d.0.0/%d", bits, bits)
+	}
+	mixed.WriteString("\n\tallow net *\n}")
+
+	small := `acl {
+	block net 192.168.0.0/16 10.0.0.0/8 2001:db8::/32
+	allow net *
+}`
+	for _, bc := range []struct {
+		name, corefile, ip string
+		want               action
+	}{
+		{"small/block", small, "10.1.2.3", actionBlock},
+		{"small/allow", small, "172.16.0.1", actionAllow},
+		{"small/ipv6", small, "2001:db8::1", actionBlock},
+		{"large/block", large.String(), "10.3.200.7", actionBlock},
+		{"large/allow", large.String(), "172.16.0.1", actionAllow},
+		{"mixed/allow", mixed.String(), "172.16.0.1", actionAllow},
+	} {
+		b.Run(bc.name, func(b *testing.B) {
+			a, err := parse(caddy.NewTestController("dns", bc.corefile))
+			if err != nil {
+				b.Fatal(err)
+			}
+			policies := a.Rules[0].policies
+			w := &testResponseWriter{}
+			w.setRemoteIP(bc.ip)
+			m := new(dns.Msg)
+			m.SetQuestion("example.org.", dns.TypeA)
+			if got := matchWithPolicies(policies, w, m); got != bc.want {
+				b.Fatalf("got action %v, want %v", got, bc.want)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				matchWithPolicies(policies, w, m)
 			}
 		})
 	}
