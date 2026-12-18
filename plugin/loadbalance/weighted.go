@@ -210,12 +210,13 @@ func (w *weightedRR) topAddressIndex(address []dns.RR) int {
 
 // Start go routine to update weights from the weight file periodically
 func (w *weightedRR) periodicWeightUpdate(stopReload <-chan bool) {
-	if w.reload == 0 {
+	if w.reload <= 0 {
 		return
 	}
 
 	go func() {
 		ticker := time.NewTicker(w.reload)
+		defer ticker.Stop()
 		for {
 			select {
 			case <-stopReload:
