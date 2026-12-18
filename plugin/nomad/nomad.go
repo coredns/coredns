@@ -158,7 +158,10 @@ func addServiceResponses(m *dns.Msg, svcRegistrations []*api.ServiceRegistration
 
 func handleResponseError(ctx context.Context, n Nomad, w dns.ResponseWriter, m *dns.Msg, originalQName string, ttl uint32, namespace string, err error) (int, error) {
 	m.Rcode = dns.RcodeNameError
-	m.Answer = append(m.Answer, createSOARecord(originalQName, ttl, n.Zone))
+	// The SOA that bounds a negative answer belongs in the authority section
+	// (RFC 2308). In the answer section response.Typify classifies the reply as
+	// OtherError, so the cache plugin will not store the denial.
+	m.Ns = append(m.Ns, createSOARecord(originalQName, ttl, n.Zone))
 
 	if writeErr := w.WriteMsg(m); writeErr != nil {
 		return dns.RcodeServerFailure, fmt.Errorf("write message error: %w", writeErr)
