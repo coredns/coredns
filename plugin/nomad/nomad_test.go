@@ -335,6 +335,42 @@ func TestNomadSkipsNonIPAddress(t *testing.T) {
 	})
 }
 
+// TestNomadLookupErrorIsServerFailure checks that a failed Nomad API call is
+// left to the server to answer with SERVFAIL. Writing an empty NOERROR reply
+// first would tell the client the name has no records.
+func TestNomadLookupErrorIsServerFailure(t *testing.T) {
+	nomadServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "nomad unavailable", http.StatusInternalServerError)
+	}))
+	defer nomadServer.Close()
+
+	cfg := nomad.DefaultConfig()
+	cfg.Address = nomadServer.URL
+	client, err := nomad.NewClient(cfg)
+	if err != nil {
+		t.Fatalf("Failed to create Nomad client: %v", err)
+	}
+
+	n := &Nomad{
+		Next:    test.ErrorHandler(),
+		ttl:     uint32(defaultTTL),
+		Zone:    "service.nomad",
+		clients: []*nomad.Client{client},
+	}
+
+	w := dnstest.NewRecorder(&test.ResponseWriter{})
+	req := new(dns.Msg)
+	req.SetQuestion("example.default.service.nomad.", dns.TypeA)
+
+	rcode, _ := n.ServeDNS(context.Background(), w, req)
+	if rcode != dns.RcodeServerFailure {
+		t.Errorf("expected rcode %s, got %s", dns.RcodeToString[dns.RcodeServerFailure], dns.RcodeToString[rcode])
+	}
+	if w.Msg != nil {
+		t.Errorf("expected no reply to be written, got one with rcode %s", dns.RcodeToString[w.Msg.Rcode])
+	}
+}
+
 func runTests(ctx context.Context, t *testing.T, n *Nomad, cases []test.Case) {
 	t.Helper()
 	for i, tc := range cases {
