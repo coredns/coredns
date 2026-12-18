@@ -316,7 +316,9 @@ upstreamNameservers: |
 The *kubernetes* plugin can be used in conjunction with the *autopath* plugin.  Using this
 feature enables server-side domain search path completion in Kubernetes clusters.  Note: `pods` must
 be set to `verified` for this to function properly. Furthermore, the remote IP address in the DNS
-packet received by CoreDNS must be the IP address of the Pod that sent the request.
+packet received by CoreDNS must be the IP address of the Pod that sent the request, and
+only one running pod may hold that IP address (or, if none runs, only one terminating pod). `hostNetwork`
+pods get no search path completion: they share the node's IP with each other and with the node itself.
 
     cluster.local {
         autopath @kubernetes
@@ -346,6 +348,9 @@ Therefore the following is required:
  * `pods verified` mode must be enabled
  * the remote IP address in the DNS packet received by CoreDNS must be the IP address
    of the Pod that sent the request.
+ * only one running pod holds that IP address (or, if none runs, only one terminating pod).
+ * the Pod is not a `hostNetwork` pod. These share the node's IP with each other and with the
+   node itself, so queries from a node's IP get none of this metadata.
 
 ## Metrics
 
