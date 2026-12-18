@@ -298,9 +298,15 @@ func TestTransferToAddressForms(t *testing.T) {
 		{to: "2001:0db8::0001", remote: "2001:db8::1", allowed: true},
 		{to: "fe80::1%eth0", remote: "fe80::1", zone: "eth0", allowed: true},
 		{to: "[FE80::1%eth0]:53", remote: "fe80::1", zone: "eth0", allowed: true},
+		{to: "::ffff:10.240.0.1", remote: "10.240.0.1", allowed: true},
+		{to: "[::ffff:10.240.0.1]:53", remote: "10.240.0.1", allowed: true},
 		{to: "10.240.0.2", remote: "10.240.0.1", allowed: false},
 		{to: "2001:DB8::1", remote: "2001:db8::2", allowed: false},
 		{to: "2001:db8:0:0:0:0:0:1", remote: "2001:db8::2", allowed: false},
+		{to: "[::ffff:10.240.0.2]:53", remote: "10.240.0.1", allowed: false},
+		{to: "fe80::1%eth0", remote: "fe80::1", zone: "eth1", allowed: false},
+		{to: "fe80::1%eth0", remote: "fe80::1", allowed: false},
+		{to: "[::ffff:192.0.2.1%eth0]:53", remote: "192.0.2.1", allowed: false},
 	}
 
 	for _, tc := range tests {

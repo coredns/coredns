@@ -203,8 +203,8 @@ func (t *Transfer) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Ms
 }
 
 func (x xfr) allowed(state request.Request) bool {
-	// An IP can be written in more than one way (2001:DB8::1, 2001:db8:0::1), so compare
-	// parsed addresses instead of strings.
+	// An IP can be written in more than one way (2001:DB8::1, 2001:db8:0::1, ::ffff:192.0.2.1
+	// for 192.0.2.1), so compare parsed addresses instead of strings.
 	remote, _ := netip.ParseAddr(state.IP()) // the zero Addr, which matches nothing below, if not an IP
 	for _, h := range x.to {
 		if h == "*" {
@@ -215,7 +215,8 @@ func (x xfr) allowed(state request.Request) bool {
 			return false
 		}
 		// If remote IP matches we accept. TODO(): make this works with ranges
-		if addr, err := netip.ParseAddr(to); err == nil && addr == remote {
+		// Unmap drops the zone of an IPv4-mapped address, so the zones are compared on their own.
+		if addr, err := netip.ParseAddr(to); err == nil && addr.Zone() == remote.Zone() && addr.Unmap() == remote.Unmap() {
 			return true
 		}
 	}
