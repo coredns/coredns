@@ -17,6 +17,7 @@ type DoQWriter struct {
 	conn       *quic.Conn
 	Msg        *dns.Msg
 	tsigStatus error
+	signer     tsigResponse
 }
 
 func (w *DoQWriter) Write(b []byte) (int, error) {
@@ -28,8 +29,11 @@ func (w *DoQWriter) Write(b []byte) (int, error) {
 }
 
 func (w *DoQWriter) WriteMsg(m *dns.Msg) error {
-	bytes, err := m.Pack()
+	bytes, err := w.signer.pack(m)
 	if err != nil {
+		if w.stream != nil {
+			w.stream.CancelWrite(quic.StreamErrorCode(DoQCodeInternalError))
+		}
 		return err
 	}
 

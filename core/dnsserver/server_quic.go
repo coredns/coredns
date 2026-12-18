@@ -280,7 +280,7 @@ func (s *ServerQUIC) serveQUICStream(stream *quic.Stream, conn *quic.Conn) {
 		} else if secret, ok := s.TsigSecret[tsig.Hdr.Name]; !ok {
 			w.tsigStatus = dns.ErrSecret
 		} else {
-			w.tsigStatus = dns.TsigVerify(buf, secret, "", false)
+			w.tsigStatus = w.signer.verify(buf, tsig, secret)
 		}
 	}
 
