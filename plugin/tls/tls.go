@@ -176,6 +176,11 @@ func parseACMETLS(c *caddy.Controller, config *dnsserver.Config) (*ctls.Config, 
 				return nil, c.ArgErr()
 			}
 			options.resolver = args[0]
+		case "dns_provider":
+			if len(args) != 1 || args[0] == "" {
+				return nil, c.ArgErr()
+			}
+			options.providerName = args[0]
 		default:
 			return nil, c.Errf("unknown ACME option %q", name)
 		}
@@ -189,7 +194,9 @@ func parseACMETLS(c *caddy.Controller, config *dnsserver.Config) (*ctls.Config, 
 	if err != nil {
 		return nil, err
 	}
-	runtime.installChallengeHandlers(c)
+	if entry.provider == nil {
+		runtime.installChallengeHandlers(c)
+	}
 	config.SetTLSConfigIdentity(entry.tlsConfigIdentity)
 	return entry.tlsConfig(), nil
 }

@@ -52,13 +52,16 @@ tls {
     storage DIRECTORY
     ca_root FILE
     resolver ADDRESS
+    dns_provider PROVIDER
 }
 ~~~
 
 The `acme` property enables automatic certificate management for one or more domain names. CoreDNS
-uses the DNS-01 challenge and answers the temporary `_acme-challenge` TXT queries on every DNS
-listener in the same CoreDNS instance. The domains' authoritative DNS must therefore reach this
-CoreDNS instance over port 53. HTTP-01 and TLS-ALPN-01 challenges are not used.
+uses the DNS-01 challenge. By default it answers temporary `_acme-challenge` TXT queries on its
+own DNS listeners, so the domains' authoritative DNS must reach this CoreDNS instance over port 53.
+With `dns_provider`, the provider publishes and removes the TXT records in the public authoritative
+zone instead. The issuing CoreDNS instance does not need a publicly reachable DNS listener in that
+mode. HTTP-01 and TLS-ALPN-01 challenges are not used.
 
 The remaining properties are optional:
 
@@ -68,13 +71,20 @@ The remaining properties are optional:
   `.coredns/acme` below the Corefile root.
 * `ca_root` adds a PEM certificate bundle for connecting to a private ACME server.
 * `resolver` sets the DNS resolver used to reach the ACME server and must use `HOST:PORT` syntax.
+  When using `dns_provider`, this resolver is also used to find the authoritative zone and check
+  TXT record propagation. It must see the public zone, not a private split-horizon view.
+* `dns_provider` selects a DNS provider included in a custom build. The standard build does not
+  include any external ACME DNS providers. To enable `digitalocean`, build CoreDNS with
+  `go build -tags acme_digitalocean` and set `DO_AUTH_TOKEN` in the CoreDNS process environment to a
+  token permitted to create and delete DNS records for the zone. Do not put the token in the
+  Corefile. Custom adapters can register a libdns provider with `tls.RegisterACMEDNSProvider`.
 
 Certificate management starts in the background after all listeners are active. A new encrypted
 listener can reject TLS handshakes until its first certificate has been obtained. Renewed certificates
 are used without restarting CoreDNS.
 
-The DNS-01 challenge state is local to one CoreDNS process. When authoritative DNS is served by
-multiple replicas, validation queries must be routed to the replica performing the ACME operation.
+In the default self-hosted mode, challenge state is local to one CoreDNS process. When multiple
+replicas serve authoritative DNS, validation queries must reach the replica performing the ACME operation.
 
 ## Examples
 
@@ -118,6 +128,19 @@ tls://.:853 {
 	tls {
 		acme dns.example.org
 		email hostmaster@example.org
+	}
+	forward . /etc/resolv.conf
+}
+~~~
+
+For a private DoT server whose domain is hosted at DigitalOcean, the custom build needs only the
+encrypted listener:
+
+~~~ txt
+tls://.:853 {
+	tls {
+		acme dns.example.org
+		dns_provider digitalocean
 	}
 	forward . /etc/resolv.conf
 }

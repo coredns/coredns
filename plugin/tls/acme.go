@@ -21,6 +21,7 @@ import (
 	"github.com/coredns/coredns/plugin"
 
 	"github.com/caddyserver/certmagic"
+	"github.com/mholt/acmez/v3"
 	"github.com/mholt/acmez/v3/acme"
 	"github.com/miekg/dns"
 	"go.uber.org/zap"
@@ -34,33 +35,36 @@ var (
 )
 
 type acmeOptions struct {
-	domains  []string
-	email    string
-	ca       string
-	storage  string
-	caRoot   string
-	resolver string
+	domains      []string
+	email        string
+	ca           string
+	storage      string
+	caRoot       string
+	resolver     string
+	providerName string
 }
 
 type acmeConfigKey struct {
-	domains  string
-	email    string
-	ca       string
-	storage  string
-	caRoot   string
-	resolver string
+	domains      string
+	email        string
+	ca           string
+	storage      string
+	caRoot       string
+	resolver     string
+	providerName string
 }
 
 func (o acmeOptions) key() acmeConfigKey {
 	domains := append([]string(nil), o.domains...)
 	sort.Strings(domains)
 	return acmeConfigKey{
-		domains:  strings.Join(domains, "\x00"),
-		email:    o.email,
-		ca:       o.ca,
-		storage:  o.storage,
-		caRoot:   o.caRoot,
-		resolver: o.resolver,
+		domains:      strings.Join(domains, "\x00"),
+		email:        o.email,
+		ca:           o.ca,
+		storage:      o.storage,
+		caRoot:       o.caRoot,
+		resolver:     o.resolver,
+		providerName: o.providerName,
 	}
 }
 
@@ -246,6 +250,7 @@ type acmeBackendFactory func([]*acmeEntry, *acmeDNS01Solver) (acmeBackend, error
 type acmeEntry struct {
 	options           acmeOptions
 	key               acmeConfigKey
+	provider          certmagic.DNSProvider
 	tlsConfigIdentity *dnsserver.TLSConfigIdentity
 
 	mu      sync.RWMutex
@@ -335,6 +340,20 @@ func (r *acmeRuntime) add(options acmeOptions) (*acmeEntry, error) {
 		options:           options,
 		key:               key,
 		tlsConfigIdentity: dnsserver.NewTLSConfigIdentity(),
+	}
+	if options.providerName != "" {
+		factory, ok := acmeDNSProviders[options.providerName]
+		if !ok {
+			return nil, fmt.Errorf("ACME DNS provider %q is not registered in this build", options.providerName)
+		}
+		provider, err := factory()
+		if err != nil {
+			return nil, fmt.Errorf("configuring ACME DNS provider %q: %w", options.providerName, err)
+		}
+		if provider == nil {
+			return nil, fmt.Errorf("ACME DNS provider %q returned no provider", options.providerName)
+		}
+		entry.provider = provider
 	}
 	r.entries[key] = entry
 	for _, domain := range options.domains {
@@ -467,6 +486,17 @@ func newCertmagicBackend(entries []*acmeEntry, solver *acmeDNS01Solver) (acmeBac
 			Storage:           &certmagic.FileStorage{Path: entry.options.storage},
 			Logger:            logger,
 		})
+		var dnsSolver acmez.Solver = solver
+		if entry.provider != nil {
+			external := &certmagic.DNS01Solver{DNSManager: certmagic.DNSManager{
+				DNSProvider: entry.provider,
+				Logger:      logger,
+			}}
+			if entry.options.resolver != "" {
+				external.Resolvers = []string{entry.options.resolver}
+			}
+			dnsSolver = external
+		}
 		issuer := certmagic.NewACMEIssuer(cfg, certmagic.ACMEIssuer{
 			CA:                        entry.options.ca,
 			Email:                     entry.options.email,
@@ -474,7 +504,7 @@ func newCertmagicBackend(entries []*acmeEntry, solver *acmeDNS01Solver) (acmeBac
 			DisableHTTPChallenge:      true,
 			DisableTLSALPNChallenge:   true,
 			DisableDistributedSolvers: true,
-			DNS01Solver:               solver,
+			DNS01Solver:               dnsSolver,
 			TrustedRoots:              roots,
 			Resolver:                  entry.options.resolver,
 			Logger:                    logger,

@@ -22,13 +22,22 @@ import (
 )
 
 func TestACMEDNS01CertificateManagement(t *testing.T) {
+	dnsPort := freeTCPUDPPort(t)
+	resolver := net.JoinHostPort("127.0.0.1", fmt.Sprint(dnsPort))
+	dnsBlock := fmt.Sprintf(`dns://.:%d {
+	bind 127.0.0.1
+	whoami
+}`, dnsPort)
+	testACMEManagedDoT(t, "dns.example", resolver, dnsBlock, "")
+}
+
+func testACMEManagedDoT(t *testing.T, domain, resolver, dnsBlock, tlsOption string) {
+	t.Helper()
 	t.Setenv("PEBBLE_VA_NOSLEEP", "1")
 	t.Setenv("PEBBLE_WFE_NONCEREJECT", "0")
 	t.Setenv("PEBBLE_AUTHZREUSE", "0")
 
-	dnsPort := freeTCPUDPPort(t)
 	dotPort := freeTCPPort(t)
-	resolver := net.JoinHostPort("127.0.0.1", fmt.Sprint(dnsPort))
 
 	logger := log.New(io.Discard, "", 0)
 	store := db.NewMemoryStore()
@@ -47,12 +56,7 @@ func TestACMEDNS01CertificateManagement(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	const domain = "dns.example"
-	corefile := fmt.Sprintf(`dns://.:%d {
-	bind 127.0.0.1
-	whoami
-}
-
+	corefile := fmt.Sprintf(`%s
 tls://.:%d {
 	bind 127.0.0.1
 	tls {
@@ -60,10 +64,11 @@ tls://.:%d {
 		ca %s%s
 		ca_root %s
 		storage %s
-		resolver 127.0.0.1:%d
+		resolver %s
+		%s
 	}
 	whoami
-}`, dnsPort, dotPort, domain, acmeServer.URL, wfe.DirectoryPath, serverRoot, filepath.Join(tempDir, "certificates"), dnsPort)
+}`, dnsBlock, dotPort, domain, acmeServer.URL, wfe.DirectoryPath, serverRoot, filepath.Join(tempDir, "certificates"), resolver, tlsOption)
 
 	instance, err := CoreDNSServer(corefile)
 	if err != nil {
