@@ -225,6 +225,16 @@ var dnsTestCases = []test.Case{
 		Qname: "skydns.test.", Qtype: dns.TypeSOA,
 		Answer: []dns.RR{test.SOA("skydns.test.	30	IN	SOA	ns.dns.skydns.test. hostmaster.skydns.test. 1460498836 14400 3600 604800 60")},
 	},
+	// SOA below the apex: NODATA
+	{
+		Qname: "a.server1.dev.region1.skydns.test.", Qtype: dns.TypeSOA,
+		Ns: []dns.RR{test.SOA("skydns.test. 30 SOA ns.dns.skydns.test. hostmaster.skydns.test. 0 0 0 0 0")},
+	},
+	// SOA below the apex: NXDOMAIN
+	{
+		Qname: "a.server1.nonexistent.region1.skydns.test.", Qtype: dns.TypeSOA, Rcode: dns.RcodeNameError,
+		Ns: []dns.RR{test.SOA("skydns.test. 30 SOA ns.dns.skydns.test. hostmaster.skydns.test. 0 0 0 0 0")},
+	},
 	// NS Record Test
 	{
 		Qname: "skydns.test.", Qtype: dns.TypeNS,
