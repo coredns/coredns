@@ -53,3 +53,21 @@ func TestKeyParseDirectory(t *testing.T) {
 		}
 	}
 }
+
+func TestKeyParseDirectoryPerZone(t *testing.T) {
+	// testdata holds only a key for miek.nl.; it must not sign example.org.
+	c := caddy.NewTestController("dns", `sign testdata/db.miek.nl miek.nl example.org {
+		key directory testdata
+	}`)
+	sign, err := parse(c)
+	if err != nil {
+		t.Fatalf("expected no error, got: %v", err)
+	}
+
+	want := map[string]int{"miek.nl.": 1, "example.org.": 0}
+	for _, s := range sign.signers {
+		if got := len(s.keys); got != want[s.origin] {
+			t.Errorf("zone %s: expected %d key(s), got %d", s.origin, want[s.origin], got)
+		}
+	}
+}
