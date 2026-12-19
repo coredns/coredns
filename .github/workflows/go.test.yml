@@ -310,5 +310,12 @@ jobs:
             cp build/linux/$arch/coredns build/docker/$arch/
           done
 
+      - name: Test extra Docker build arguments
+        run: |
+          make VERSION=flags DOCKER=x LINUX_ARCH=amd64 -f Makefile.docker \
+            EXTRA_DOCKER_BUILD_ARGS="--load --label org.coredns.test=extra-args" docker-build
+          label=$(docker image inspect --format '{{ index .Config.Labels "org.coredns.test" }}' x/coredns:amd64-flags)
+          test "$label" = extra-args
+
       - name: Test Makefile.docker build
         run: make VERSION=x DOCKER=x -f Makefile.docker docker-build
