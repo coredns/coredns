@@ -1,9 +1,12 @@
 package metrics
 
 import (
+	"bytes"
+	"strings"
 	"testing"
 
 	"github.com/coredns/coredns/plugin/test"
+	"github.com/coredns/coredns/request"
 
 	"github.com/miekg/dns"
 )
@@ -90,6 +93,48 @@ func TestRecorder_WriteMsg(t *testing.T) {
 			}
 			if rec.Rcode != tt.msg.Rcode {
 				t.Errorf("Test %d: Expected value %d for rcode, but got %d", i, tt.msg.Rcode, rec.Rcode)
+			}
+		})
+	}
+}
+
+func TestRecorderMeasuresFinalDNSPayload(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		tcp  bool
+		edns bool
+	}{
+		{name: "legacy UDP"},
+		{name: "EDNS UDP", edns: true},
+		{name: "TCP", tcp: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := new(dns.Msg).SetQuestion("metrics.example.", dns.TypeTXT)
+			if tc.edns {
+				req.SetEdns0(1232, false)
+			}
+			reply := new(dns.Msg).SetReply(req)
+			for range 8 {
+				reply.Answer = append(reply.Answer, &dns.TXT{
+					Hdr: dns.RR_Header{Name: req.Question[0].Name, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: 60},
+					Txt: []string{strings.Repeat("a", 100)},
+				})
+			}
+
+			want := &inmemoryWriter{ResponseWriter: test.ResponseWriter{TCP: tc.tcp}}
+			if err := request.NewScrubWriter(req.Copy(), want).WriteMsg(reply.Copy()); err != nil {
+				t.Fatal(err)
+			}
+			got := &inmemoryWriter{ResponseWriter: test.ResponseWriter{TCP: tc.tcp}}
+			rec := NewRecorder(request.NewScrubWriter(req, got))
+			if err := rec.WriteMsg(reply); err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got.written, want.written) {
+				t.Fatal("recording changed the encoded reply")
+			}
+			if rec.Len != len(got.written) {
+				t.Errorf("recorded %d bytes, sent %d", rec.Len, len(got.written))
 			}
 		})
 	}
