@@ -15,10 +15,19 @@ import (
 	"github.com/coredns/coredns/plugin/pkg/dnstest"
 	"github.com/coredns/coredns/plugin/test"
 
-	publicdns "github.com/Azure/azure-sdk-for-go/profiles/latest/dns/mgmt/dns"
-	privatedns "github.com/Azure/azure-sdk-for-go/profiles/latest/privatedns/mgmt/privatedns"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/dns/armdns"
+	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/privatedns/armprivatedns/v2"
 	"github.com/miekg/dns"
 )
+
+type testCredential struct{}
+
+func (testCredential) GetToken(context.Context, policy.TokenRequestOptions) (azcore.AccessToken, error) {
+	return azcore.AccessToken{Token: "test", ExpiresOn: time.Now().Add(time.Hour)}, nil
+}
 
 type azureAPIHandler func(http.ResponseWriter, *http.Request) bool
 
@@ -26,7 +35,7 @@ type azureAPIHandler func(http.ResponseWriter, *http.Request) bool
 func newTestAzure(t *testing.T, private bool, handle azureAPIHandler) (*Azure, *atomic.Int32) {
 	t.Helper()
 	requests := new(atomic.Int32)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		if handle != nil && handle(w, r) {
 			return
@@ -44,12 +53,18 @@ func newTestAzure(t *testing.T, private bool, handle azureAPIHandler) (*Azure, *
 	t.Cleanup(server.Close)
 	client := server.Client()
 	client.Timeout = 5 * time.Second
-	publicClient := publicdns.NewRecordSetsClientWithBaseURI(server.URL, "test-subscription")
-	privateClient := privatedns.NewRecordSetsClientWithBaseURI(server.URL, "test-subscription")
-	publicClient.Sender, privateClient.Sender = client, client
-	// Zero skips the request entirely in the legacy registration wrapper.
-	publicClient.RetryAttempts, privateClient.RetryAttempts = 1, 1
-	publicClient.RetryDuration, privateClient.RetryDuration = time.Millisecond, time.Millisecond
+	opts := &arm.ClientOptions{}
+	opts.Cloud = customCloud(server.URL, server.URL)
+	opts.Transport = client
+	opts.Retry.MaxRetries = -1
+	publicClient, err := armdns.NewRecordSetsClient("test-subscription", testCredential{}, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateClient, err := armprivatedns.NewRecordSetsClient("test-subscription", testCredential{}, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
 	access := "public"
 	if private {
 		access = "private"
@@ -64,8 +79,7 @@ func newTestAzure(t *testing.T, private bool, handle azureAPIHandler) (*Azure, *
 	return h, requests
 }
 
-func writeAzureRecords(t *testing.T, w http.ResponseWriter, private bool, name, next string, soa, address bool) {
-	t.Helper()
+func azureRecords(private bool, name string, soa, address bool) []any {
 	ttlKey, soaKey, aKey, minimumKey := "TTL", "SOARecord", "ARecords", "minimumTTL"
 	if private {
 		ttlKey, soaKey, aKey, minimumKey = "ttl", "soaRecord", "aRecords", "minimumTtl"
@@ -86,7 +100,12 @@ func writeAzureRecords(t *testing.T, w http.ResponseWriter, private bool, name, 
 			aKey: []any{map[string]string{"ipv4Address": "192.0.2.10"}},
 		}})
 	}
-	body := map[string]any{"value": values}
+	return values
+}
+
+func writeAzureRecords(t *testing.T, w http.ResponseWriter, private bool, name, next string, soa, address bool) {
+	t.Helper()
+	body := map[string]any{"value": azureRecords(private, name, soa, address)}
 	if next != "" {
 		body["nextLink"] = next
 	}
@@ -297,7 +316,7 @@ func TestZonePagination(t *testing.T) {
 							writeAzureRecords(t, w, private, "missing.example", "", false, true)
 						}
 					} else {
-						next := "http://" + r.Host + r.URL.Path + "?page=2"
+						next := "https://" + r.Host + r.URL.Path + "?page=2"
 						writeAzureRecords(t, w, private, "missing.example", next, true, false)
 					}
 					return true
@@ -343,7 +362,7 @@ func TestCanceledPaginationPreservesZone(t *testing.T) {
 				once.Do(func() { close(entered) })
 				<-r.Context().Done()
 			} else {
-				next := "http://" + r.Host + r.URL.Path + "?page=2"
+				next := "https://" + r.Host + r.URL.Path + "?page=2"
 				writeAzureRecords(t, w, private, "missing.example", next, true, false)
 			}
 			return true
