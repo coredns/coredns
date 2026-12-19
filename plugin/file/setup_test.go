@@ -383,6 +383,39 @@ file %s miek.nl. {
 	t.Fatalf("later zone never loaded: SOA serial = %d, want %d", z.SOASerialIfDefined(), wantSerial)
 }
 
+func TestFileParseLoadsZoneAfterMissingFile(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing.db")
+	existing := filepath.Join(dir, "existing.db")
+	if err := os.WriteFile(existing, []byte(dbMiekNL), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	corefile := fmt.Sprintf(`file %s example.org.
+file %s miek.nl. {
+	reload_by_mtime
+}`, missing, existing)
+	zones, _, err := fileParse(caddy.NewTestController("dns", corefile))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The zone of the missing file stays empty until a reload finds the file.
+	if serial := zones.Z["example.org."].SOASerialIfDefined(); serial != -1 {
+		t.Errorf("zone of the missing file: SOA serial = %d, want none", serial)
+	}
+
+	// The zone of the existing file is loaded now, not at its first reload.
+	const wantSerial = 1282630057
+	z := zones.Z["miek.nl."]
+	if serial := z.SOASerialIfDefined(); serial != wantSerial {
+		t.Fatalf("zone after a missing file: SOA serial = %d, want %d", serial, wantSerial)
+	}
+	if z.file_mtime.IsZero() {
+		t.Error("zone after a missing file: file mtime was not initialized for reload_by_mtime")
+	}
+}
+
 func TestFileParseReloadByMtimeUsesOpenedFileMtime(t *testing.T) {
 	name, rm, err := test.TempFile(".", dbRelative)
 	if err != nil {
