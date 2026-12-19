@@ -79,6 +79,11 @@ type dnsControl struct {
 	// extModified tracks timestamp of the most recent changes to
 	// services with external facing IP addresses
 	extModified atomic.Int64
+	// extPending is set when an external change happened in a second that
+	// extModified already covers. The bump is published on the next clock tick
+	// so the serial never runs ahead of the clock. Guarded by extMu.
+	extPending bool
+	extMu      sync.Mutex
 
 	client    kubernetes.Interface
 	mcsClient mcsClientset.MulticlusterV1alpha1Interface
@@ -210,7 +215,10 @@ func newdnsController(_ context.Context, kubeClient kubernetes.Interface, mcsCli
 			kubeClient,
 		),
 		&api.Namespace{},
-		cache.ResourceEventHandlerFuncs{},
+		cache.ResourceEventHandlerFuncs{
+			AddFunc:    func(any) { dns.updateExtModified() },
+			DeleteFunc: func(any) { dns.updateExtModified() },
+		},
 		cache.Indexers{},
 		object.ToNamespace,
 	)
@@ -906,7 +914,7 @@ func (dns *dnsControl) Modified(mode ModifiedMode) int64 {
 	case ModifiedInternal:
 		return dns.modified.Load()
 	case ModifiedExternal:
-		return dns.extModified.Load()
+		return dns.externalSerial()
 	case ModifiedMultiCluster:
 		return dns.multiClusterModified.Load()
 	}
@@ -925,10 +933,34 @@ func (dns *dnsControl) updateMultiClusterModified() {
 	dns.multiClusterModified.Store(unix)
 }
 
-// updateExtModified set dns.extModified to the current time.
+// updateExtModified records an external change. The serial is set to the
+// current time; if it already covers the current second, the change is
+// coalesced into a pending bump that externalSerial publishes on the next
+// clock tick. This keeps the serial from running ahead of the clock, which
+// would otherwise be lost on restart and make secondaries skip updates.
 func (dns *dnsControl) updateExtModified() {
-	unix := time.Now().Unix()
-	dns.extModified.Store(unix)
+	dns.extMu.Lock()
+	defer dns.extMu.Unlock()
+	if now := time.Now().Unix(); now > dns.extModified.Load() {
+		dns.extModified.Store(now)
+		dns.extPending = false
+		return
+	}
+	dns.extPending = true
+}
+
+// externalSerial returns the external modification time, publishing any
+// pending bump once the clock has moved past the current serial.
+func (dns *dnsControl) externalSerial() int64 {
+	dns.extMu.Lock()
+	defer dns.extMu.Unlock()
+	if dns.extPending {
+		if now := time.Now().Unix(); now > dns.extModified.Load() {
+			dns.extModified.Store(now)
+			dns.extPending = false
+		}
+	}
+	return dns.extModified.Load()
 }
 
 var errObj = errors.New("obj was not of the correct type")
