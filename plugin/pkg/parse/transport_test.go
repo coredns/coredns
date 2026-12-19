@@ -23,3 +23,23 @@ func TestTransport(t *testing.T) {
 		}
 	}
 }
+
+func TestTransportSchemeCaseInsensitive(t *testing.T) {
+	for i, test := range []struct {
+		input        string
+		expectedTran string
+		expectedAddr string
+	}{
+		{"TLS://example.org:853", transport.TLS, "example.org:853"},
+		{"HTTPS://1.1.1.1", transport.HTTPS, "1.1.1.1"},
+		{"Https3://example.org", transport.HTTPS3, "example.org"},
+		{"UNIX:///var/run/G.sock", transport.UNIX, "/var/run/G.sock"},
+		{"Dns://127.0.0.1", transport.DNS, "127.0.0.1"},
+		{"tls://Example.org:853", transport.TLS, "Example.org:853"},
+	} {
+		tran, addr := Transport(test.input)
+		if tran != test.expectedTran || addr != test.expectedAddr {
+			t.Errorf("Test %d: Expected (%s, %s) but got (%s, %s)", i, test.expectedTran, test.expectedAddr, tran, addr)
+		}
+	}
+}
