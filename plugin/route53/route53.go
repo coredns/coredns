@@ -216,16 +216,36 @@ func maybeUnescape(s string) (string, error) {
 	}
 }
 
+// octalToDecimalEscapes rewrites the \DDD escapes of a Route 53 record value, which
+// are octal (e.g. "\351" for 0xE9 in a TXT value), as the decimal \DDD escapes of
+// RFC 1035 that dns.NewRR parses. Other escapes, such as \" and \\, are kept.
+func octalToDecimalEscapes(s string) string {
+	var sb strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' || i+1 >= len(s) {
+			sb.WriteByte(s[i])
+			continue
+		}
+		if i+3 < len(s) {
+			if n, err := strconv.ParseUint(s[i+1:i+4], 8, 8); err == nil {
+				fmt.Fprintf(&sb, "\\%03d", n)
+				i += 3
+				continue
+			}
+		}
+		sb.WriteString(s[i : i+2])
+		i++
+	}
+	return sb.String()
+}
+
 func updateZoneFromRRS(rrs *types.ResourceRecordSet, z *file.Zone) error {
 	for _, rr := range rrs.ResourceRecords {
 		n, err := maybeUnescape(aws.ToString(rrs.Name))
 		if err != nil {
 			return fmt.Errorf("failed to unescape `%s' name: %v", aws.ToString(rrs.Name), err)
 		}
-		v, err := maybeUnescape(aws.ToString(rr.Value))
-		if err != nil {
-			return fmt.Errorf("failed to unescape `%s' value: %v", aws.ToString(rr.Value), err)
-		}
+		v := octalToDecimalEscapes(aws.ToString(rr.Value))
 
 		// Assemble RFC 1035 conforming record to pass into dns scanner.
 		rfc1035 := fmt.Sprintf("%s %d IN %s %s", n, aws.ToInt64(rrs.TTL), rrs.Type, v)
