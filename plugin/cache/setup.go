@@ -84,6 +84,9 @@ func cacheParse(c *caddy.Controller) (*Cache, error) {
 				if err != nil {
 					return nil, err
 				}
+				if pcap <= 0 {
+					return nil, fmt.Errorf("cache success capacity can not be zero or negative: %d", pcap)
+				}
 				ca.pcap = pcap
 				if len(args) > 1 {
 					pttl, err := strconv.Atoi(args[1])
@@ -115,6 +118,9 @@ func cacheParse(c *caddy.Controller) (*Cache, error) {
 				ncap, err := strconv.Atoi(args[0])
 				if err != nil {
 					return nil, err
+				}
+				if ncap <= 0 {
+					return nil, fmt.Errorf("cache denial capacity can not be zero or negative: %d", ncap)
 				}
 				ca.ncap = ncap
 				if len(args) > 1 {
