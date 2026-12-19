@@ -34,9 +34,14 @@ func ToPod(obj meta.Object) (meta.Object, error) {
 	if !ok {
 		return nil, fmt.Errorf("unexpected object %v", obj)
 	}
-	podIPs := make([]string, len(apiPod.Status.PodIPs))
-	for i, pip := range apiPod.Status.PodIPs {
-		podIPs[i] = pip.IP
+	var podIPs []string
+	// The pod watch already filters out terminal pods, but a completed pod's
+	// IPs may be reused by a newer pod, so never index them if one gets here.
+	if apiPod.Status.Phase != api.PodSucceeded && apiPod.Status.Phase != api.PodFailed {
+		podIPs = make([]string, len(apiPod.Status.PodIPs))
+		for i, pip := range apiPod.Status.PodIPs {
+			podIPs[i] = pip.IP
+		}
 	}
 	pod := &Pod{
 		Version:     apiPod.GetResourceVersion(),
