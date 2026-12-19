@@ -65,6 +65,7 @@ forward FROM TO... {
     source_address IP
     resolver IP[:PORT] [IP[:PORT]...]
     qtype_for_metrics TYPES...
+    reload DURATION
 }
 ~~~
 
@@ -150,6 +151,11 @@ The maximum TLS version, TLS 1.2 cipher suites, and key exchange mechanisms use 
   are case-insensitive, and `TYPE65400` notation supports private or unknown types. `ANY` selects
   questions of type ANY, not all query types. This option may appear once per stanza and is disabled
   by default. See **Query labels** for cardinality, retention, and aggregation.
+* `reload` **DURATION** re-reads the files (like `/etc/resolv.conf`) given in **TO** every **DURATION** and
+  updates the upstreams when the nameservers in them changed. Upstreams that are still listed keep their
+  connections and health state. If a file can't be read, or no upstreams would be left, the current upstreams
+  are kept. The default is 0, which disables reloading; the files are then only read at startup and when the
+  Corefile is reloaded. Hostnames and IP addresses in **TO** are not affected by this option.
 
 The client certificate, key, and CA configuration is global for one `forward` stanza. For DoT and DoQ,
 use the `%servername` endpoint form when upstreams in the same stanza require different TLS server names.
@@ -327,6 +333,16 @@ Proxy everything except `example.org` using the host's `resolv.conf`'s nameserve
 . {
     forward . /etc/resolv.conf {
         except example.org
+    }
+}
+~~~
+
+Proxy everything to the nameservers in `/etc/resolv.conf` and pick up changes to that file within 10 seconds:
+
+~~~ corefile
+. {
+    forward . /etc/resolv.conf {
+        reload 10s
     }
 }
 ~~~
