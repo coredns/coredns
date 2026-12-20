@@ -2,6 +2,8 @@ package erratic
 
 import (
 	"context"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/coredns/coredns/plugin/pkg/dnstest"
@@ -133,5 +135,42 @@ func TestErratic(t *testing.T) {
 
 	if rec.Msg.Answer[0].Header().Rrtype != dns.TypeA {
 		t.Errorf("Expected A response, got %d type", rec.Msg.Answer[0].Header().Rrtype)
+	}
+}
+
+func TestErraticConcurrentDropCount(t *testing.T) {
+	const (
+		goroutines    = 16
+		perGoroutine  = 500
+		totalQueries  = goroutines * perGoroutine
+		expectedDrops = totalQueries / 2
+	)
+	e := &Erratic{drop: 2}
+	ctx := context.Background()
+
+	var dropped atomic.Int64
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for range goroutines {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			req := new(dns.Msg)
+			req.SetQuestion("example.org.", dns.TypeA)
+			for range perGoroutine {
+				rec := dnstest.NewRecorder(&test.ResponseWriter{})
+				_, _ = e.ServeDNS(ctx, rec, req)
+				if rec.Msg == nil {
+					dropped.Add(1)
+				}
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	if got := dropped.Load(); got != expectedDrops {
+		t.Fatalf("concurrent drops = %d, want %d", got, expectedDrops)
 	}
 }

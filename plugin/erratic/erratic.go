@@ -29,8 +29,7 @@ func (e *Erratic) ServeDNS(_ctx context.Context, w dns.ResponseWriter, r *dns.Ms
 	delay := false
 	trunc := false
 
-	queryNr := e.q.Load()
-	e.q.Add(1)
+	queryNr := e.q.Add(1) - 1
 
 	if e.drop > 0 && queryNr%e.drop == 0 {
 		drop = true
