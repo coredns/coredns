@@ -1162,3 +1162,20 @@ func TestToAcceptsZeroUOctet(t *testing.T) {
 		t.Errorf("expected %v, got %v", v4, a)
 	}
 }
+
+func TestSIITNilNextReturnsServFail(t *testing.T) {
+	_, prefix, _ := net.ParseCIDR("64:ff9b::/96")
+	d := &SIIT{IPv6Prefix: prefix}
+
+	req := new(dns.Msg)
+	req.SetQuestion("example.org.", dns.TypeA)
+	rec := dnstest.NewRecorder(&test.ResponseWriter{})
+
+	rc, err := d.ServeDNS(context.Background(), rec, req)
+	if rc != dns.RcodeServerFailure {
+		t.Fatalf("expected SERVFAIL when Next is nil, got %d (err=%v)", rc, err)
+	}
+	if err == nil {
+		t.Fatalf("expected non-nil error when Next is nil")
+	}
+}

@@ -107,7 +107,7 @@ func (d *SIIT) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (
 
 	// Pass the request to the next plugin in the chain, but intercept the response.
 	nw := nonwriter.New(w)
-	origRc, origErr := d.Next.ServeDNS(ctx, nw, r)
+	origRc, origErr := plugin.NextOrFailure(d.Name(), d.Next, ctx, nw, r)
 	if nw.Msg == nil { // somehow we didn't get a response (or raw bytes were written)
 		return origRc, origErr
 	}
