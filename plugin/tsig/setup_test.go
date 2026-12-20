@@ -1,11 +1,14 @@
 package tsig
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 
 	"github.com/coredns/caddy"
+	"github.com/coredns/coredns/plugin"
 	"github.com/coredns/coredns/plugin/test"
 
 	"github.com/miekg/dns"
@@ -128,6 +131,34 @@ key "name2.key." {
 			expectedSecrets: secrets,
 		},
 		{
+			input:           "tsig {\n " + secretConfig.String() + " \n require all \n require A \n}",
+			expectedZones:   []string{"."},
+			expectedQTypes:  qTypes{dns.TypeA: {}},
+			expectedOpCodes: defaultOpCodes,
+			expectedSecrets: secrets,
+		},
+		{
+			input:           "tsig {\n " + secretConfig.String() + " \n require all \n require none \n}",
+			expectedZones:   []string{"."},
+			expectedQTypes:  qTypes{},
+			expectedOpCodes: defaultOpCodes,
+			expectedSecrets: secrets,
+		},
+		{
+			input:           "tsig {\n " + secretConfig.String() + " \n require_opcode all \n require_opcode UPDATE \n}",
+			expectedZones:   []string{"."},
+			expectedQTypes:  defaultQTypes,
+			expectedOpCodes: opCodes{dns.OpcodeUpdate: {}},
+			expectedSecrets: secrets,
+		},
+		{
+			input:           "tsig {\n " + secretConfig.String() + " \n require_opcode all \n require_opcode none \n}",
+			expectedZones:   []string{"."},
+			expectedQTypes:  defaultQTypes,
+			expectedOpCodes: opCodes{},
+			expectedSecrets: secrets,
+		},
+		{
 			input:     "tsig {\n blah \n}",
 			shouldErr: true,
 		},
@@ -148,11 +179,27 @@ key "name2.key." {
 			shouldErr: true,
 		},
 		{
+			input:     "tsig {\n require all A \n}",
+			shouldErr: true,
+		},
+		{
+			input:     "tsig {\n require none A \n}",
+			shouldErr: true,
+		},
+		{
 			input:     "tsig {\n require_opcode \n}",
 			shouldErr: true,
 		},
 		{
 			input:     "tsig {\n require_opcode INVALID \n}",
+			shouldErr: true,
+		},
+		{
+			input:     "tsig {\n require_opcode all UPDATE \n}",
+			shouldErr: true,
+		},
+		{
+			input:     "tsig {\n require_opcode none UPDATE \n}",
 			shouldErr: true,
 		},
 	}
@@ -318,4 +365,83 @@ func TestParseKeyFileErrors(t *testing.T) {
 			t.Errorf("Test %d: Expected error: %q, got %q", i, testcase.err, err.Error())
 		}
 	}
+}
+
+func TestSetupPreservesParseErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		wantSub string
+	}{
+		{
+			name:    "unknown query type",
+			input:   "tsig {\n require invalid-qtype \n}",
+			wantSub: "unknown query type 'invalid-qtype'",
+		},
+		{
+			name:    "redefined secret",
+			input:   "tsig {\n secret foo. a \n secret foo. b \n}",
+			wantSub: `key "foo." redefined`,
+		},
+		{
+			name:    "duplicate tsig block",
+			input:   "tsig {\n secret foo. a \n}\ntsig {\n secret bar. b \n}",
+			wantSub: plugin.ErrOnce.Error(),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c := caddy.NewTestController("dns", tc.input)
+			c.ServerBlockKeys = []string{"."}
+			err := setup(c)
+			if err == nil {
+				t.Fatalf("expected error containing %q, got nil", tc.wantSub)
+			}
+			if !strings.Contains(err.Error(), tc.wantSub) {
+				t.Errorf("setup error = %q, want substring %q", err.Error(), tc.wantSub)
+			}
+		})
+	}
+}
+
+type failingReader struct {
+	prefix io.Reader
+	err    error
+}
+
+func (r *failingReader) Read(p []byte) (int, error) {
+	if r.prefix != nil {
+		n, err := r.prefix.Read(p)
+		if n > 0 {
+			return n, nil
+		}
+		if err != io.EOF {
+			return n, err
+		}
+		r.prefix = nil
+	}
+	return 0, r.err
+}
+
+func TestParseKeyFileScannerError(t *testing.T) {
+	wantErr := errors.New("simulated read failure")
+
+	t.Run("before key block", func(t *testing.T) {
+		_, err := parseKeyFile(&failingReader{err: wantErr})
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("parseKeyFile error = %v, want %v", err, wantErr)
+		}
+	})
+
+	t.Run("inside key block", func(t *testing.T) {
+		r := &failingReader{
+			prefix: strings.NewReader("key \"foo\" {\n"),
+			err:    wantErr,
+		}
+		_, err := parseKeyFile(r)
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("parseKeyFile error = %v, want %v", err, wantErr)
+		}
+	})
 }

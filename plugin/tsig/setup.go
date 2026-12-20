@@ -24,7 +24,7 @@ func init() {
 func setup(c *caddy.Controller) error {
 	t, err := parse(c)
 	if err != nil {
-		return plugin.Error(pluginName, c.ArgErr())
+		return plugin.Error(pluginName, err)
 	}
 
 	config := dnsserver.GetConfig(c)
@@ -74,8 +74,12 @@ func parse(c *caddy.Controller) (*TSIGServer, error) {
 					return nil, err
 				}
 				secrets, err := parseKeyFile(f)
+				closeErr := f.Close()
 				if err != nil {
 					return nil, err
+				}
+				if closeErr != nil {
+					return nil, closeErr
 				}
 				for k, s := range secrets {
 					if _, exists := t.secrets[k]; exists {
@@ -85,15 +89,22 @@ func parse(c *caddy.Controller) (*TSIGServer, error) {
 				}
 			case "require":
 				t.types = qTypes{}
+				t.allTypes = false
 				args := c.RemainingArgs()
 				if len(args) == 0 {
 					return nil, c.ArgErr()
 				}
 				if args[0] == "all" {
+					if len(args) != 1 {
+						return nil, c.ArgErr()
+					}
 					t.allTypes = true
 					continue
 				}
 				if args[0] == "none" {
+					if len(args) != 1 {
+						return nil, c.ArgErr()
+					}
 					continue
 				}
 				for _, str := range args {
@@ -108,15 +119,22 @@ func parse(c *caddy.Controller) (*TSIGServer, error) {
 				}
 			case "require_opcode":
 				t.opcodes = opCodes{}
+				t.allOpcodes = false
 				args := c.RemainingArgs()
 				if len(args) == 0 {
 					return nil, c.ArgErr()
 				}
 				if args[0] == "all" {
+					if len(args) != 1 {
+						return nil, c.ArgErr()
+					}
 					t.allOpcodes = true
 					continue
 				}
 				if args[0] == "none" {
+					if len(args) != 1 {
+						return nil, c.ArgErr()
+					}
 					continue
 				}
 				for _, str := range args {
@@ -182,9 +200,15 @@ func parseKeyFile(f io.Reader) (map[string]string, error) {
 				return nil, fmt.Errorf("unexpected token %q", fields[0])
 			}
 		}
+		if err := s.Err(); err != nil {
+			return nil, err
+		}
 		if _, ok := secrets[key]; !ok {
 			return nil, fmt.Errorf("expected secret for key %q", key)
 		}
+	}
+	if err := s.Err(); err != nil {
+		return nil, err
 	}
 	return secrets, nil
 }
