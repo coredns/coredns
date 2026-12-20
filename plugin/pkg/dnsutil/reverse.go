@@ -2,6 +2,7 @@ package dnsutil
 
 import (
 	"net"
+	"net/netip"
 	"strings"
 )
 
@@ -14,10 +15,10 @@ func ExtractAddressFromReverse(reverseName string) string {
 	f := reverse
 	var search string
 	switch {
-	case strings.HasSuffix(reverseName, IP4arpa):
-		search = strings.TrimSuffix(reverseName, IP4arpa)
-	case strings.HasSuffix(reverseName, IP6arpa):
-		search = strings.TrimSuffix(reverseName, IP6arpa)
+	case hasSuffixFold(reverseName, IP4arpa):
+		search = reverseName[:len(reverseName)-len(IP4arpa)]
+	case hasSuffixFold(reverseName, IP6arpa):
+		search = reverseName[:len(reverseName)-len(IP6arpa)]
 		f = reverse6
 	default:
 		return ""
@@ -31,25 +32,31 @@ func ExtractAddressFromReverse(reverseName string) string {
 // name is in a reverse zone. The returned integer will be 1 for in-addr.arpa. (IPv4)
 // and 2 for ip6.arpa. (IPv6).
 func IsReverse(name string) int {
-	if strings.HasSuffix(name, IP4arpa) {
+	if hasSuffixFold(name, IP4arpa) {
 		return 1
 	}
-	if strings.HasSuffix(name, IP6arpa) {
+	if hasSuffixFold(name, IP6arpa) {
 		return 2
 	}
 	return 0
 }
 
+func hasSuffixFold(s, suffix string) bool {
+	return len(s) >= len(suffix) && strings.EqualFold(s[len(s)-len(suffix):], suffix)
+}
+
 func reverse(slice []string) string {
-	for i := range len(slice) / 2 {
-		j := len(slice) - i - 1
-		slice[i], slice[j] = slice[j], slice[i]
-	}
-	ip := net.ParseIP(strings.Join(slice, ".")).To4()
-	if ip == nil {
+	// A reverse IPv4 name carries exactly 4 decimal octet labels. Reject other
+	// label counts and IPv4-mapped IPv6 forms (e.g. ::ffff:127.0.0.1) that
+	// net.ParseIP(...).To4() would accept.
+	if len(slice) != 4 {
 		return ""
 	}
-	return ip.String()
+	addr, err := netip.ParseAddr(slice[3] + "." + slice[2] + "." + slice[1] + "." + slice[0])
+	if err != nil || !addr.Is4() {
+		return ""
+	}
+	return addr.String()
 }
 
 // reverse6 reverse the segments and combine them according to RFC3596:

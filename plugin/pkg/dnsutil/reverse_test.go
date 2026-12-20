@@ -54,6 +54,32 @@ func TestExtractAddressFromReverse(t *testing.T) {
 			"2001:db8::567:89ab",
 		},
 		{
+			// Uppercase and mixed-case reverse zone suffixes are valid DNS names.
+			"54.119.58.176.IN-ADDR.ARPA.",
+			"176.58.119.54",
+		},
+		{
+			"54.119.58.176.In-Addr.Arpa.",
+			"176.58.119.54",
+		},
+		{
+			"B.A.9.8.7.6.5.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.B.D.0.1.0.0.2.IP6.ARPA.",
+			"2001:db8::567:89ab",
+		},
+		{
+			// IPv4-mapped IPv6 addresses disguised in in-addr.arpa. must be rejected.
+			"1.0.0.::ffff:127.in-addr.arpa.",
+			"",
+		},
+		{
+			"::ffff:7f00:1.in-addr.arpa.",
+			"",
+		},
+		{
+			"1.0.0.0:0:0:0:0:ffff:127.in-addr.arpa.",
+			"",
+		},
+		{
 			"NONAME",
 			"",
 		},
@@ -76,7 +102,10 @@ func TestIsReverse(t *testing.T) {
 		expected int
 	}{
 		{"b.a.9.8.7.6.5.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa.", 2},
+		{"B.A.9.8.7.6.5.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.B.D.0.1.0.0.2.IP6.ARPA.", 2},
 		{"d.0.1.0.0.2.in-addr.arpa.", 1},
+		{"54.119.58.176.IN-ADDR.ARPA.", 1},
+		{"54.119.58.176.In-Addr.Arpa.", 1},
 		{"example.com.", 0},
 		{"", 0},
 		{"in-addr.arpa.example.com.", 0},
