@@ -103,3 +103,58 @@ func TestTransferExpired(t *testing.T) {
 		}
 	}
 }
+
+func TestFileTransferIXFRSerialZero(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		zoneSerial uint32
+		serial     uint32
+		wantSingle bool
+	}{
+		{"matching zero serial returns single SOA", 0, 0, true},
+		{"zero serial with newer zone falls back to AXFR", 5, 0, false},
+		{"current serial returns single SOA", 5, 5, true},
+		{"newer serial returns single SOA", 5, 6, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			zone, err := Parse(strings.NewReader(dbMiekNL), testzone, "stdin", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			zone.Apex.SOA.Serial = tc.zoneSerial
+			fm := File{Zones: Zones{Z: map[string]*Zone{testzone: zone}, Names: []string{testzone}}}
+
+			ch, err := fm.TransferIXFR(testzone, tc.serial)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var records []dns.RR
+			for rrs := range ch {
+				records = append(records, rrs...)
+			}
+			if tc.wantSingle {
+				if len(records) != 1 || records[0].Header().Rrtype != dns.TypeSOA {
+					t.Fatalf("expected a single SOA record, got %d records", len(records))
+				}
+				return
+			}
+			if len(records) < 3 {
+				t.Fatalf("expected a full transfer, got %d records", len(records))
+			}
+			if records[0].Header().Rrtype != dns.TypeSOA || records[len(records)-1].Header().Rrtype != dns.TypeSOA {
+				t.Fatal("full transfer must start and end with SOA")
+			}
+		})
+	}
+}
+
+func TestFileTransferIXFRNotAuthoritative(t *testing.T) {
+	zone, err := Parse(strings.NewReader(dbMiekNL), testzone, "stdin", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fm := File{Zones: Zones{Z: map[string]*Zone{testzone: zone}, Names: []string{testzone}}}
+	if _, err := fm.TransferIXFR("www."+testzone, 0); err != transfer.ErrNotAuthoritative {
+		t.Fatalf("expected ErrNotAuthoritative for subdomain IXFR, got %v", err)
+	}
+}

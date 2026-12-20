@@ -15,6 +15,15 @@ import (
 
 // Transfer implements transfer.Transferer
 func (e *External) Transfer(zone string, serial uint32) (<-chan []dns.RR, error) {
+	return e.transfer(zone, serial, false)
+}
+
+// TransferIXFR implements transfer.IXFRTransferer
+func (e *External) TransferIXFR(zone string, serial uint32) (<-chan []dns.RR, error) {
+	return e.transfer(zone, serial, true)
+}
+
+func (e *External) transfer(zone string, serial uint32, ixfr bool) (<-chan []dns.RR, error) {
 	z := plugin.Zones(e.Zones).Matches(zone)
 	if z != zone {
 		return nil, transfer.ErrNotAuthoritative
@@ -30,7 +39,7 @@ func (e *External) Transfer(zone string, serial uint32) (<-chan []dns.RR, error)
 	// SOA
 	soa := e.soa(state)
 	ch <- []dns.RR{soa}
-	if serial != 0 && serial >= soa.Serial {
+	if (ixfr && serial >= soa.Serial) || (!ixfr && serial != 0 && serial >= soa.Serial) {
 		close(ch)
 		return ch, nil
 	}

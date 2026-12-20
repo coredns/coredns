@@ -18,6 +18,15 @@ import (
 
 // Transfer implements the transfer.Transfer interface.
 func (k *Kubernetes) Transfer(zone string, serial uint32) (<-chan []dns.RR, error) {
+	return k.transfer(zone, serial, false)
+}
+
+// TransferIXFR implements the transfer.IXFRTransferer interface.
+func (k *Kubernetes) TransferIXFR(zone string, serial uint32) (<-chan []dns.RR, error) {
+	return k.transfer(zone, serial, true)
+}
+
+func (k *Kubernetes) transfer(zone string, serial uint32, ixfr bool) (<-chan []dns.RR, error) {
 	if !plugin.Zones(k.Zones).Contains(zone) {
 		return nil, transfer.ErrNotAuthoritative
 	}
@@ -32,7 +41,8 @@ func (k *Kubernetes) Transfer(zone string, serial uint32) (<-chan []dns.RR, erro
 
 	go func() {
 		// ixfr fallback
-		if serial != 0 && soa[0].(*dns.SOA).Serial == serial {
+		soaSerial := soa[0].(*dns.SOA).Serial
+		if (ixfr && serial >= soaSerial) || (!ixfr && serial != 0 && soaSerial == serial) {
 			ch <- soa
 			close(ch)
 			return

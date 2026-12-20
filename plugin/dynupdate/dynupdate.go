@@ -82,6 +82,20 @@ func (d *DynUpdate) Transfer(zone string, serial uint32) (<-chan []dns.RR, error
 	return view.Transfer(zone, serial)
 }
 
+// TransferIXFR implements transfer.IXFRTransferer.
+func (d *DynUpdate) TransferIXFR(zone string, serial uint32) (<-chan []dns.RR, error) {
+	zone = canonicalName(zone)
+	if zone != d.Zone {
+		return nil, transfer.ErrNotAuthoritative
+	}
+
+	view, err := d.snapshot()
+	if err != nil {
+		return nil, err
+	}
+	return view.TransferIXFR(zone, serial)
+}
+
 // Name implements the plugin.Handler interface.
 func (d *DynUpdate) Name() string { return pluginName }
 

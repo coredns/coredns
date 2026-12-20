@@ -502,3 +502,92 @@ func TestTransferEmptyBatch(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+// ixfrTransfererPlugin implements Transferer and IXFRTransferer.
+type ixfrTransfererPlugin struct {
+	Zone           string
+	Serial         uint32
+	ixfrCalls      int
+	lastIXFRSerial uint32
+}
+
+func (*ixfrTransfererPlugin) Name() string { return "ixfrtransfererplugin" }
+
+func (p *ixfrTransfererPlugin) ServeDNS(_ctx context.Context, _w dns.ResponseWriter, _r *dns.Msg) (int, error) {
+	return 0, nil
+}
+
+func (p *ixfrTransfererPlugin) Transfer(zone string, serial uint32) (<-chan []dns.RR, error) {
+	if zone != p.Zone {
+		return nil, ErrNotAuthoritative
+	}
+	return p.records(false, serial), nil
+}
+
+func (p *ixfrTransfererPlugin) TransferIXFR(zone string, serial uint32) (<-chan []dns.RR, error) {
+	p.ixfrCalls++
+	p.lastIXFRSerial = serial
+	if zone != p.Zone {
+		return nil, ErrNotAuthoritative
+	}
+	return p.records(true, serial), nil
+}
+
+func (p *ixfrTransfererPlugin) records(ixfr bool, serial uint32) <-chan []dns.RR {
+	ch := make(chan []dns.RR, 3)
+	defer close(ch)
+	soa := test.SOA(fmt.Sprintf("%s 100 IN SOA ns.dns.%s hostmaster.%s %d 7200 1800 86400 100", p.Zone, p.Zone, p.Zone, p.Serial))
+	ch <- []dns.RR{soa}
+	if ixfr && serial >= p.Serial {
+		return ch
+	}
+	ch <- []dns.RR{
+		test.NS(fmt.Sprintf("%s 100 IN NS ns.dns.%s", p.Zone, p.Zone)),
+		test.A(fmt.Sprintf("ns.dns.%s 100 IN A 1.2.3.4", p.Zone)),
+	}
+	ch <- []dns.RR{soa}
+	return ch
+}
+
+func TestTransferIXFRSerialZeroUsesIXFRTransferer(t *testing.T) {
+	p := &ixfrTransfererPlugin{Zone: "example.net.", Serial: 0}
+	tr := &Transfer{
+		Transferers: []Transferer{p},
+		xfrs:        []*xfr{{Zones: []string{"example.net."}, to: []string{"*"}}},
+		Next:        p,
+	}
+
+	w := dnstest.NewMultiRecorder(&test.ResponseWriter{TCP: true})
+	m := new(dns.Msg)
+	m.SetIxfr("example.net.", 0, "ns.dns.example.net.", "hostmaster.dns.example.net.")
+
+	if _, err := tr.ServeDNS(context.TODO(), w, m); err != nil {
+		t.Fatal(err)
+	}
+	if p.ixfrCalls != 1 {
+		t.Fatalf("expected TransferIXFR to be called once, got %d", p.ixfrCalls)
+	}
+	if p.lastIXFRSerial != 0 {
+		t.Fatalf("expected TransferIXFR to receive serial 0, got %d", p.lastIXFRSerial)
+	}
+	if len(w.Msgs) == 0 {
+		t.Fatal("Did not get back a zone response")
+	}
+	if len(w.Msgs[0].Answer) != 1 || w.Msgs[0].Answer[0].Header().Rrtype != dns.TypeSOA {
+		t.Fatalf("Expected a single SOA answer for up-to-date IXFR with serial zero, got %v", w.Msgs[0].Answer)
+	}
+}
+
+func TestTransferIXFRFallbackForPluginWithoutIXFRTransferer(t *testing.T) {
+	tr := newTestTransfer()
+	testPlugin := tr.Transferers[0].(*transfererPlugin)
+
+	w := dnstest.NewMultiRecorder(&test.ResponseWriter{TCP: true})
+	m := new(dns.Msg)
+	m.SetIxfr(tr.xfrs[0].Zones[0], testPlugin.Serial-1, "ns.dns."+testPlugin.Zone, "hostmaster.dns."+testPlugin.Zone)
+
+	if _, err := tr.ServeDNS(context.TODO(), w, m); err != nil {
+		t.Fatal(err)
+	}
+	validateAXFRResponse(t, w)
+}
