@@ -2,22 +2,15 @@ package geoip
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/coredns/caddy"
 	"github.com/coredns/coredns/core/dnsserver"
-)
 
-var (
-	fixturesDir   = "./testdata"
-	cityDBPath    = filepath.Join(fixturesDir, "GeoLite2-City.mmdb")
-	asnDBPath     = filepath.Join(fixturesDir, "GeoLite2-ASN.mmdb")
-	unknownDBPath = filepath.Join(fixturesDir, "GeoLite2-UnknownDbType.mmdb")
-
-	asnIPv4DBPath           = filepath.Join(fixturesDir, "GeoLite2-ASN-IPv4.mmdb")
-	asnIPv6NoAliasingDBPath = filepath.Join(fixturesDir, "GeoLite2-ASN-IPv6-NoIPv4Aliasing.mmdb")
+	"github.com/maxmind/mmdbwriter"
 )
 
 func TestProbingIP(t *testing.T) {
@@ -26,8 +19,22 @@ func TestProbingIP(t *testing.T) {
 	}
 }
 
+func geoIPDirective(path string) string {
+	// Caddyfile quoted strings only escape double quotes.
+	return pluginName + ` "` + strings.ReplaceAll(filepath.ToSlash(path), `"`, `\"`) + `"`
+}
+
+func TestGeoIPDirective(t *testing.T) {
+	path := `test data\city "sample".mmdb`
+	c := caddy.NewTestController("dns", geoIPDirective(path))
+	if !c.Next() || !c.NextArg() || c.Val() != filepath.ToSlash(path) {
+		t.Fatalf("database path did not round-trip: got %q, want %q", c.Val(), filepath.ToSlash(path))
+	}
+}
+
 func TestSetup(t *testing.T) {
-	c := caddy.NewTestController("dns", fmt.Sprintf("%s %s", pluginName, cityDBPath))
+	cityDBPath := createCityDB(t, "DBIP-City-Lite")
+	c := caddy.NewTestController("dns", geoIPDirective(cityDBPath))
 	plugins := dnsserver.GetConfig(c).Plugin
 	if len(plugins) != 0 {
 		t.Fatalf("Expected zero plugins after setup, %d found", len(plugins))
@@ -39,13 +46,21 @@ func TestSetup(t *testing.T) {
 	if len(plugins) != 1 {
 		t.Fatalf("Expected one plugin after setup, %d found", len(plugins))
 	}
+	handler := plugins[0](nil)
+	g, ok := handler.(*GeoIP)
+	if !ok {
+		t.Fatalf("expected *GeoIP handler, got %T", handler)
+	}
+	cleanupReader(t, g)
 }
 
 func TestGeoIPParse(t *testing.T) {
-	c := caddy.NewTestController("dns", fmt.Sprintf("%s %s", pluginName, cityDBPath))
-	if err := setup(c); err != nil {
-		t.Fatalf("Expected no errors, but got: %v", err)
-	}
+	cityConfig := geoIPDirective(createCityDB(t, "DBIP-City-Lite"))
+	asnConfig := geoIPDirective(createASNDB(t))
+	unknownConfig := geoIPDirective(createCityDB(t, "UnknownDbType"))
+	// ISP databases also provide ASN lookups. Domain databases provide neither supported schema.
+	ispConfig := geoIPDirective(writeMMDB(t, mmdbwriter.Options{DatabaseType: "GeoIP2-ISP"}, nil))
+	domainConfig := geoIPDirective(writeMMDB(t, mmdbwriter.Options{DatabaseType: "GeoIP2-Domain"}, nil))
 
 	tests := []struct {
 		shouldErr      bool
@@ -54,21 +69,23 @@ func TestGeoIPParse(t *testing.T) {
 		expectedDBType int
 	}{
 		// Valid - City database
-		{false, fmt.Sprintf("%s %s\n", pluginName, cityDBPath), "", city},
-		{false, fmt.Sprintf("%s %s { edns-subnet }", pluginName, cityDBPath), "", city},
+		{false, cityConfig, "", city},
+		{false, cityConfig + " { edns-subnet }", "", city},
 		// Valid - ASN database
-		{false, fmt.Sprintf("%s %s\n", pluginName, asnDBPath), "", asn},
-		{false, fmt.Sprintf("%s %s { edns-subnet }", pluginName, asnDBPath), "", asn},
+		{false, asnConfig, "", asn},
+		{false, asnConfig + " { edns-subnet }", "", asn},
+		{false, ispConfig, "", asn},
 
 		// Invalid
 		{true, pluginName, "Wrong argument count", 0},
-		{true, fmt.Sprintf("%s %s {\n\tlanguages en fr es zh-CN\n}\n", pluginName, cityDBPath), "unknown property \"languages\"", 0},
-		{true, fmt.Sprintf("%s %s\n%s %s\n", pluginName, cityDBPath, pluginName, cityDBPath), "configuring multiple databases is not supported", 0},
+		{true, cityConfig + " {\n\tlanguages en fr es zh-CN\n}\n", "unknown property \"languages\"", 0},
+		{true, cityConfig + "\n" + cityConfig, "configuring multiple databases is not supported", 0},
 		{true, fmt.Sprintf("%s 1 2 3", pluginName), "Wrong argument count", 0},
 		{true, fmt.Sprintf("%s { }", pluginName), "Error during parsing", 0},
 		{true, fmt.Sprintf("%s /dbpath { city }", pluginName), "unknown property \"city\"", 0},
 		{true, fmt.Sprintf("%s /invalidPath\n", pluginName), "failed to open database file: open /invalidPath:", 0},
-		{true, fmt.Sprintf("%s %s\n", pluginName, unknownDBPath), "reader does not support the \"UnknownDbType\" database type", 0},
+		{true, unknownConfig, "reader does not support the \"UnknownDbType\" database type", 0},
+		{true, domainConfig, "database does not provide any supported schema (city, asn)", 0},
 	}
 
 	for i, test := range tests {
@@ -92,10 +109,38 @@ func TestGeoIPParse(t *testing.T) {
 
 		if geoIP.db.Reader == nil {
 			t.Errorf("Test %d: after parsing database reader should be initialized", i)
+			continue
 		}
+
+		cleanupReader(t, geoIP)
 
 		if geoIP.db.provides&test.expectedDBType == 0 {
 			t.Errorf("Test %d: expected db type %d not found, database file provides %d", i, test.expectedDBType, geoIP.db.provides)
 		}
+	}
+}
+
+func TestInvalidDatabaseContents(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{"empty", nil},
+		{"corrupt", []byte("invalid MMDB data")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "invalid.mmdb")
+			if err := os.WriteFile(path, tc.data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			g, err := newGeoIP(path, false)
+			if err == nil {
+				cleanupReader(t, g)
+				t.Fatal("expected invalid database to be rejected")
+			}
+			if !strings.Contains(err.Error(), "failed to open database file") {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
 	}
 }
