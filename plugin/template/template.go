@@ -3,6 +3,7 @@ package template
 import (
 	"bytes"
 	"context"
+	"errors"
 	"regexp"
 	"strconv"
 	gotmpl "text/template"
@@ -182,6 +183,10 @@ func executeRRTemplate(server, view, section string, template *gotmpl.Template, 
 	if err != nil {
 		templateRRFailureCount.WithLabelValues(server, data.Zone, view, data.Class, data.Type, section, template.Tree.Root.String()).Inc()
 		return rr, err
+	}
+	if rr == nil {
+		templateRRFailureCount.WithLabelValues(server, data.Zone, view, data.Class, data.Type, section, template.Tree.Root.String()).Inc()
+		return nil, errors.New("template produced an empty resource record")
 	}
 	return rr, nil
 }

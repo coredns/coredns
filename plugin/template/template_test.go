@@ -12,6 +12,7 @@ import (
 	"github.com/coredns/coredns/plugin/pkg/dnstest"
 	"github.com/coredns/coredns/plugin/pkg/fall"
 	"github.com/coredns/coredns/plugin/test"
+	"github.com/coredns/coredns/request"
 
 	"github.com/miekg/dns"
 )
@@ -674,6 +675,92 @@ func TestMultiSection(t *testing.T) {
 	if code != dns.RcodeServerFailure {
 		t.Fatalf("TestMultiSection expected SERVFAIL resolving something.example. IN MX, got %v, %v", code, dns.RcodeToString[code])
 	}
+}
+
+func TestEmptyRenderedRRReturnsError(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name  string
+		tmpl  template
+		qtype uint16
+	}{
+		{
+			name: "empty answer with upstream",
+			tmpl: template{
+				regex:    []*regexp.Regexp{regexp.MustCompile(".*")},
+				answer:   []*gotmpl.Template{gotmpl.Must(newTemplate("answer", "{{ if false }}{{ .Name }} 60 IN A 1.2.3.4{{ end }}"))},
+				qclass:   dns.ClassANY,
+				qtype:    dns.TypeANY,
+				zones:    []string{"."},
+				upstream: noopUpstreamer{},
+			},
+			qtype: dns.TypeA,
+		},
+		{
+			name: "comment-only answer",
+			tmpl: template{
+				regex:  []*regexp.Regexp{regexp.MustCompile(".*")},
+				answer: []*gotmpl.Template{gotmpl.Must(newTemplate("answer", "; comment only"))},
+				qclass: dns.ClassANY,
+				qtype:  dns.TypeANY,
+				zones:  []string{"."},
+			},
+			qtype: dns.TypeTXT,
+		},
+		{
+			name: "empty additional",
+			tmpl: template{
+				regex:      []*regexp.Regexp{regexp.MustCompile(".*")},
+				additional: []*gotmpl.Template{gotmpl.Must(newTemplate("additional", "   "))},
+				qclass:     dns.ClassANY,
+				qtype:      dns.TypeANY,
+				zones:      []string{"."},
+			},
+			qtype: dns.TypeA,
+		},
+		{
+			name: "empty authority",
+			tmpl: template{
+				regex:     []*regexp.Regexp{regexp.MustCompile(".*")},
+				authority: []*gotmpl.Template{gotmpl.Must(newTemplate("authority", ""))},
+				qclass:    dns.ClassANY,
+				qtype:     dns.TypeANY,
+				zones:     []string{"."},
+			},
+			qtype: dns.TypeA,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := Handler{
+				Zones:     []string{"."},
+				Templates: []template{tc.tmpl},
+			}
+			req := new(dns.Msg)
+			req.SetQuestion("test.example.", tc.qtype)
+			rec := dnstest.NewRecorder(&test.ResponseWriter{})
+
+			code, err := handler.ServeDNS(ctx, rec, req)
+			if err == nil {
+				t.Fatalf("expected error for %s, got nil (code=%d, msg=%v)", tc.name, code, rec.Msg)
+			}
+			if code != dns.RcodeServerFailure {
+				t.Fatalf("expected SERVFAIL, got %d", code)
+			}
+			if rec.Msg != nil {
+				if _, packErr := rec.Msg.Pack(); packErr != nil {
+					t.Fatalf("response failed to pack: %v", packErr)
+				}
+			}
+		})
+	}
+}
+
+type noopUpstreamer struct{}
+
+func (noopUpstreamer) Lookup(context.Context, request.Request, string, uint16) (*dns.Msg, error) {
+	return nil, nil
 }
 
 const rcodeFallthrough = 3841 // reserved for private use, used to indicate a fallthrough
