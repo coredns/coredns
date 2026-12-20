@@ -38,8 +38,15 @@ func (n Nsid) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (i
 
 // WriteMsg implements the dns.ResponseWriter interface.
 func (w *ResponseWriter) WriteMsg(res *dns.Msg) error {
-	if w.request.IsEdns0() != nil && res.IsEdns0() == nil {
-		res.SetEdns0(w.request.IsEdns0().UDPSize(), true)
+	if w.request != nil && res.IsEdns0() == nil {
+		if reqOpt := w.request.IsEdns0(); reqOpt != nil {
+			hasTsig := res.IsTsig() != nil
+			res.SetEdns0(max(reqOpt.UDPSize(), dns.MinMsgSize), reqOpt.Do())
+			if hasTsig {
+				n := len(res.Extra)
+				res.Extra[n-2], res.Extra[n-1] = res.Extra[n-1], res.Extra[n-2]
+			}
+		}
 	}
 
 	if option := res.IsEdns0(); option != nil {
