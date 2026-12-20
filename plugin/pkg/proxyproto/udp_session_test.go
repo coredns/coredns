@@ -77,23 +77,34 @@ func TestLookupSessionExpired(t *testing.T) {
 }
 
 func TestLookupSessionRefreshesTTL(t *testing.T) {
-	ttl := 50 * time.Millisecond
+	// Sleeps can overshoot by tens of milliseconds on loaded or Windows
+	// runners, so use a TTL that leaves room for that and check the times
+	// that actually passed.
+	ttl := 500 * time.Millisecond
 	pc := newTestPacketConn(ttl, 0)
 	remote := udpAddr("10.0.0.1", 5000)
 	src := udpAddr("192.168.1.1", 12345)
 
+	stored := time.Now()
 	pc.storeSession(remote, testHeader(src))
 
 	// Wait past half the TTL, then look up (which should refresh).
-	time.Sleep(30 * time.Millisecond)
+	time.Sleep(ttl * 6 / 10)
+	refreshed := time.Now()
+	if refreshed.Sub(stored) >= ttl {
+		t.Skip("sleep overshot the TTL; cannot check the refresh")
+	}
 	_, ok := pc.lookupSession(remote)
 	if !ok {
 		t.Fatal("expected session to be found before TTL")
 	}
 
-	// Wait another 30ms. Original TTL would have expired (60ms > 50ms),
-	// but the refresh from lookupSession should keep it alive.
-	time.Sleep(30 * time.Millisecond)
+	// Wait until the original TTL has expired. The refresh from lookupSession
+	// should keep the session alive.
+	time.Sleep(time.Until(stored.Add(ttl * 12 / 10)))
+	if time.Since(refreshed) >= ttl {
+		t.Skip("sleep overshot the refreshed TTL; cannot check the refresh")
+	}
 	_, ok = pc.lookupSession(remote)
 	if !ok {
 		t.Fatal("expected session to survive after TTL refresh")
