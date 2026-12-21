@@ -143,6 +143,9 @@ func (h *Hostsfile) readHosts() {
 	}
 
 	newMap := h.parse(file)
+	if newMap == nil {
+		return
+	}
 	log.Debugf("Parsed hosts file into %d entries", newMap.Len())
 
 	h.Lock()
@@ -181,6 +184,7 @@ func (h *Hostsfile) parse(r io.Reader) *Map {
 // Lines are read with a bufio.Reader and parsed field by field as the data
 // arrives, so a line of any length is handled with a fixed amount of memory
 // and never aborts the parse of the entries that follow it.
+// It returns nil if reading fails with a non-EOF error.
 func (h *Hostsfile) parseSource(r io.Reader, src string) *Map {
 	hmap := newMap()
 	p := lineParser{h: h, hmap: hmap, src: src, line: 1}
@@ -197,6 +201,7 @@ func (h *Hostsfile) parseSource(r io.Reader, src string) *Map {
 		}
 		if err != io.EOF {
 			log.Errorf("Failed to parse hosts file %q: %v", h.path, err)
+			return nil
 		}
 		return hmap
 	}

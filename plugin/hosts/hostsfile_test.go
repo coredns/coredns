@@ -11,12 +11,17 @@ import (
 	golog "log"
 	"net"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
+	"time"
 
 	"github.com/coredns/coredns/plugin"
+
+	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 func testHostsfile(file string) *Hostsfile {
@@ -513,5 +518,203 @@ func TestInitInlineReportsItsOwnSource(t *testing.T) {
 	}
 	if strings.Contains(got, "/tmp/hosts.test") {
 		t.Errorf("Inline entries reported as coming from the hosts file: %q", got)
+	}
+}
+
+func TestParseReturnsNilOnReadError(t *testing.T) {
+	tests := []struct {
+		name   string
+		reader io.Reader
+	}{
+		{"error on first read", iotest.ErrReader(io.ErrUnexpectedEOF)},
+		{"error after valid line", io.MultiReader(strings.NewReader("192.0.2.2 new.example\n"), iotest.ErrReader(io.ErrUnexpectedEOF))},
+		{"error after partial line", io.MultiReader(strings.NewReader("192.0.2.2 new.example"), iotest.ErrReader(io.ErrUnexpectedEOF))},
+		{"data with non-EOF error", iotest.DataErrReader(io.MultiReader(strings.NewReader("192.0.2.2 new.example\n"), iotest.ErrReader(io.ErrUnexpectedEOF)))},
+		{"one-byte reads before error", iotest.OneByteReader(io.MultiReader(strings.NewReader("192.0.2.2 new.example\n"), iotest.ErrReader(io.ErrUnexpectedEOF)))},
+		{"buffer-full long line before error", io.MultiReader(strings.NewReader("192.0.2.2"+strings.Repeat(" a.example", 1000)+"\n"), iotest.ErrReader(io.ErrUnexpectedEOF))},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var logBuf bytes.Buffer
+			prev := golog.Writer()
+			golog.SetOutput(&logBuf)
+			defer golog.SetOutput(prev)
+
+			h := &Hostsfile{Origins: []string{"."}, hmap: newMap(), inline: newMap(), options: newOptions(), path: "/tmp/hosts.test"}
+			if got := h.parse(tc.reader); got != nil {
+				t.Fatalf("parse() = %v, want nil on read error", got)
+			}
+			if n := strings.Count(logBuf.String(), "[ERROR] plugin/hosts:"); n != 1 {
+				t.Fatalf("expected 1 error log, got %d in %q", n, logBuf.String())
+			}
+		})
+	}
+}
+
+func TestParseSuccessEdgeCases(t *testing.T) {
+	for _, tc := range []struct {
+		name, input, wantHost, wantIP string
+		wantLen                       int
+	}{
+		{"empty input", "", "", "", 0},
+		{"comments and whitespace only", "# comment\n   \t\n", "", "", 0},
+		{"no trailing newline", "192.0.2.10 eof.example", "eof.example.", "192.0.2.10", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &Hostsfile{Origins: []string{"."}, hmap: newMap(), inline: newMap(), options: newOptions()}
+			got := h.parse(strings.NewReader(tc.input))
+			if got == nil || got.Len() != tc.wantLen {
+				t.Fatalf("parse() = %v (len=%v), want non-nil len=%d", got, got.Len(), tc.wantLen)
+			}
+			if tc.wantHost != "" {
+				h.hmap = got
+				assertHostIPv4(t, h, tc.wantHost, tc.wantIP)
+			}
+		})
+	}
+}
+
+func assertHostIPv4(t *testing.T, h *Hostsfile, host string, want ...string) {
+	t.Helper()
+	addrs := h.LookupStaticHostV4(host)
+	if len(addrs) != len(want) {
+		t.Fatalf("LookupStaticHostV4(%s) = %v, want %v", host, addrs, want)
+	}
+	for i, w := range want {
+		if addrs[i].String() != w {
+			t.Fatalf("LookupStaticHostV4(%s) = %v, want %v", host, addrs, want)
+		}
+	}
+}
+
+func makeUnreadableDirHostsPath(t *testing.T) string {
+	t.Helper()
+	target := filepath.Join(t.TempDir(), "hosts")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(target)
+	if err != nil {
+		t.Skipf("platform does not permit opening directory: %v", err)
+	}
+	_, statErr := f.Stat()
+	var buf [1]byte
+	_, readErr := f.Read(buf[:])
+	f.Close()
+	if statErr != nil || readErr == nil {
+		t.Skipf("platform does not match open/stat ok + read error (statErr=%v, readErr=%v)", statErr, readErr)
+	}
+	return target
+}
+
+func TestReadHostsPreservesCacheOnReadError(t *testing.T) {
+	target := makeUnreadableDirHostsPath(t)
+
+	h := testHostsfile("192.0.2.1 old.example\n2001:db8::1 old6.example\n192.0.2.50 *.wild.example\n")
+	h.initInline([]string{"192.0.2.99 inline.example"})
+	origMtime := time.Unix(1700000000, 0)
+	const origSize int64 = 42
+	h.path, h.mtime, h.size = target, origMtime, origSize
+	hostsEntries.WithLabelValues(target).Set(99)
+	hostsReloadTime.Set(1234)
+
+	// Repeated failed reloads must preserve cached records, metadata, and metrics.
+	for range 2 {
+		h.readHosts()
+		assertHostIPv4(t, h, "old.example.", "192.0.2.1")
+		assertHostIPv4(t, h, "sub.wild.example.", "192.0.2.50")
+		assertHostIPv4(t, h, "inline.example.", "192.0.2.99")
+		if addrs := h.LookupStaticHostV6("old6.example."); len(addrs) != 1 || addrs[0].String() != "2001:db8::1" {
+			t.Fatalf("LookupStaticHostV6(old6.example.) = %v, want [2001:db8::1]", addrs)
+		}
+		if ptrs := h.LookupStaticAddr("192.0.2.1"); len(ptrs) != 1 || ptrs[0] != "old.example." {
+			t.Fatalf("LookupStaticAddr(192.0.2.1) = %v, want [old.example.]", ptrs)
+		}
+		if h.size != origSize || !h.mtime.Equal(origMtime) {
+			t.Fatalf("metadata changed to size=%d mtime=%v, want size=%d mtime=%v", h.size, h.mtime, origSize, origMtime)
+		}
+		if got := testutil.ToFloat64(hostsEntries.WithLabelValues(target)); got != 99 {
+			t.Fatalf("hostsEntries = %v, want 99", got)
+		}
+		if got := testutil.ToFloat64(hostsReloadTime); got != 1234 {
+			t.Fatalf("hostsReloadTime = %v, want 1234", got)
+		}
+	}
+
+	// Removing the path (open error) preserves cache; restoring a file recovers.
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	h.readHosts()
+	assertHostIPv4(t, h, "old.example.", "192.0.2.1")
+
+	if err := os.WriteFile(target, []byte("192.0.2.3 recovered.example\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.readHosts()
+	assertHostIPv4(t, h, "recovered.example.", "192.0.2.3")
+	assertHostIPv4(t, h, "old.example.")
+	assertHostIPv4(t, h, "inline.example.", "192.0.2.99")
+
+	stat, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.size != stat.Size() || !h.mtime.Equal(stat.ModTime()) {
+		t.Fatalf("metadata = (size=%d, mtime=%v), want (%d, %v)", h.size, h.mtime, stat.Size(), stat.ModTime())
+	}
+	if got := testutil.ToFloat64(hostsEntries.WithLabelValues(target)); got != float64(h.inline.Len()+h.hmap.Len()) {
+		t.Fatalf("hostsEntries = %v, want %d", got, h.inline.Len()+h.hmap.Len())
+	}
+	if got, want := testutil.ToFloat64(hostsReloadTime), float64(stat.ModTime().UnixNano())/1e9; got != want {
+		t.Fatalf("hostsReloadTime = %v, want %v", got, want)
+	}
+}
+
+func TestReadHostsInitialFailureThenRecovers(t *testing.T) {
+	target := makeUnreadableDirHostsPath(t)
+	h := &Hostsfile{Origins: []string{"."}, hmap: newMap(), inline: newMap(), options: newOptions(), path: target}
+
+	h.readHosts()
+	if h.size != 0 || !h.mtime.IsZero() || h.hmap.Len() != 0 {
+		t.Fatalf("after initial failure: size=%d mtime=%v len=%d, want 0/zero/0", h.size, h.mtime, h.hmap.Len())
+	}
+
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("192.0.2.4 ready.example\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.readHosts()
+	assertHostIPv4(t, h, "ready.example.", "192.0.2.4")
+}
+
+func TestReadHostsEmptyFileClearsFileEntriesPreservesInline(t *testing.T) {
+	emptyPath := filepath.Join(t.TempDir(), "hosts")
+	if err := os.WriteFile(emptyPath, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	h := testHostsfile("192.0.2.1 file.example\n2001:db8::2 file6.example\n")
+	h.initInline([]string{"192.0.2.2 inline.example"})
+	h.path, h.size = emptyPath, 100
+
+	h.readHosts()
+
+	assertHostIPv4(t, h, "file.example.")
+	assertHostIPv4(t, h, "inline.example.", "192.0.2.2")
+	if addrs := h.LookupStaticHostV6("file6.example."); len(addrs) != 0 {
+		t.Fatalf("LookupStaticHostV6(file6.example.) = %v, want []", addrs)
+	}
+	if ptrs := h.LookupStaticAddr("192.0.2.1"); len(ptrs) != 0 {
+		t.Fatalf("LookupStaticAddr(192.0.2.1) = %v, want []", ptrs)
+	}
+	if ptrs := h.LookupStaticAddr("192.0.2.2"); len(ptrs) != 1 || ptrs[0] != "inline.example." {
+		t.Fatalf("LookupStaticAddr(192.0.2.2) = %v, want [inline.example.]", ptrs)
+	}
+	if h.size != 0 {
+		t.Fatalf("h.size = %d, want 0", h.size)
 	}
 }
