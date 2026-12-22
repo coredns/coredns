@@ -43,6 +43,8 @@ func TestFileParse(t *testing.T) {
 	}
 	defer rm()
 
+	missing := filepath.Join(t.TempDir(), "missing.db")
+
 	tests := []struct {
 		inputFileRules      string
 		shouldErr           bool
@@ -117,6 +119,17 @@ func TestFileParse(t *testing.T) {
 		{
 			`file ` + zoneFileName3 + ` example.net. {
 				reload -1s
+			}`,
+			true,
+			Zones{},
+			fall.Zero,
+		},
+		{
+			`file ` + missing + ` example.net. {
+				reload 0
+			}
+			file ` + zoneFileName3 + ` example.org. {
+				reload 5s
 			}`,
 			true,
 			Zones{},
@@ -217,6 +230,14 @@ func TestParseReload(t *testing.T) {
 			}`,
 			5 * time.Second,
 		},
+		{
+			`file ` + name + ` example.net. {
+			reload 0
+			reload_by_mtime
+			}
+			file ` + name + ` example.org.`,
+			1 * time.Minute,
+		},
 	}
 
 	for i, test := range tests {
@@ -227,6 +248,9 @@ func TestParseReload(t *testing.T) {
 		}
 		if x := z.Z["example.org."].ReloadInterval; x != test.reload {
 			t.Errorf("Test %d expected reload to be %s, but got %s", i, test.reload, x)
+		}
+		if z.Z["example.org."].ReloadByMtime {
+			t.Errorf("Test %d expected reload_by_mtime to be unset", i)
 		}
 	}
 }
