@@ -36,6 +36,7 @@ func (s *Signer) Sign(now time.Time) (*file.Zone, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer rd.Close()
 
 	z, err := Parse(rd, s.origin, s.dbfile)
 	if err != nil {
