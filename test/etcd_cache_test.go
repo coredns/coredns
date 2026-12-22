@@ -33,7 +33,7 @@ func TestEtcdCache(t *testing.T) {
 	var ctx = context.TODO()
 	for _, serv := range servicesCacheTest {
 		set(ctx, t, etc, serv.Key, 0, serv)
-		defer delete(ctx, t, etc, serv.Key)
+		defer deleteKey(ctx, t, etc, serv.Key)
 	}
 
 	m := new(dns.Msg)
@@ -80,7 +80,7 @@ func TestEtcdCacheCrossZoneCNAMEConvergence(t *testing.T) {
 	ctx := context.Background()
 	for _, serv := range services {
 		set(ctx, t, etc, serv.Key, 0, serv)
-		defer delete(ctx, t, etc, serv.Key)
+		defer deleteKey(ctx, t, etc, serv.Key)
 	}
 
 	m := new(dns.Msg)
@@ -95,8 +95,8 @@ func TestEtcdCacheCrossZoneCNAMEConvergence(t *testing.T) {
 
 	// Remove the records after the parent lookup. A direct query for c must
 	// still get the complete answer cached by the nested lookup.
-	delete(ctx, t, etc, services[3].Key)
-	delete(ctx, t, etc, services[4].Key)
+	deleteKey(ctx, t, etc, services[3].Key)
+	deleteKey(ctx, t, etc, services[4].Key)
 	for range 2 {
 		m.SetQuestion("c.example.net.", dns.TypeA)
 		resp, err = dns.Exchange(m, udp)
@@ -129,13 +129,13 @@ func TestEtcdCNAMECrossZoneLookupBudget(t *testing.T) {
 
 	etc := etcdPlugin()
 	ctx := context.Background()
-	for i := 0; i < 33; i++ {
+	for i := range 33 {
 		serv := &msg.Service{
 			Host: fmt.Sprintf("target%d.example.net.", i),
 			Key:  fmt.Sprintf("x%d.limit.example.org.", i),
 		}
 		set(ctx, t, etc, serv.Key, 0, serv)
-		defer delete(ctx, t, etc, serv.Key)
+		defer deleteKey(ctx, t, etc, serv.Key)
 	}
 
 	m := new(dns.Msg)
@@ -150,6 +150,8 @@ func TestEtcdCNAMECrossZoneLookupBudget(t *testing.T) {
 }
 
 func checkResponse(t *testing.T, resp *dns.Msg) {
+	t.Helper()
+
 	if len(resp.Answer) == 0 {
 		t.Fatal("Expected to at least one RR in the answer section, got none")
 	}

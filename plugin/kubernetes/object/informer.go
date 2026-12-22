@@ -1,90 +1,39 @@
 package object
 
 import (
-	"fmt"
+	"reflect"
 
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/cache"
 )
 
-// NewIndexerInformer is a copy of the cache.NewIndexerInformer function, but allows custom process function
-func NewIndexerInformer(lw cache.ListerWatcher, objType runtime.Object, h cache.ResourceEventHandler, indexers cache.Indexers, builder ProcessorBuilder) (cache.Indexer, cache.Controller) {
-	clientState := cache.NewIndexer(cache.DeletionHandlingMetaNamespaceKeyFunc, indexers)
-
-	cfg := &cache.Config{
-		Queue:            cache.NewDeltaFIFOWithOptions(cache.DeltaFIFOOptions{KeyFunction: cache.MetaNamespaceKeyFunc, KnownObjects: clientState}),
-		ListerWatcher:    lw,
-		ObjectType:       objType,
-		FullResyncPeriod: defaultResyncPeriod,
-		Process:          builder(clientState, h),
-	}
-	return clientState, cache.New(cfg)
+// NewIndexerInformer returns an informer whose cache holds objects converted by convert.
+//
+// The conversion runs as the informer's transform, when an object enters the
+// informer's queue, so neither the queue nor the reflector's WatchList
+// temporary store holds the full API objects.
+func NewIndexerInformer(lw cache.ListerWatcher, objType runtime.Object, h cache.ResourceEventHandler, indexers cache.Indexers, convert ToFunc) (cache.Indexer, cache.Controller) {
+	store, controller := cache.NewInformerWithOptions(cache.InformerOptions{
+		ListerWatcher: lw,
+		ObjectType:    objType,
+		Handler:       h,
+		Indexers:      indexers,
+		Transform:     transform(objType, convert),
+	})
+	return store.(cache.Indexer), controller
 }
 
-// RecordLatencyFunc is a function for recording api object delta latency
-type RecordLatencyFunc func(meta.Object)
-
-// DefaultProcessor is based on the Process function from cache.NewIndexerInformer except it does a conversion.
-func DefaultProcessor(convert ToFunc, recordLatency *EndpointLatencyRecorder) ProcessorBuilder {
-	return func(clientState cache.Indexer, h cache.ResourceEventHandler) cache.ProcessFunc {
-		return func(obj any, isInitialList bool) error {
-			for _, d := range obj.(cache.Deltas) {
-				if recordLatency != nil {
-					if o, ok := d.Object.(meta.Object); ok {
-						recordLatency.init(o)
-					}
-				}
-				switch d.Type {
-				case cache.Sync, cache.Added, cache.Updated:
-					obj, err := convert(d.Object.(meta.Object))
-					if err != nil {
-						if err == errPodTerminating {
-							continue
-						}
-						return err
-					}
-					if old, exists, err := clientState.Get(obj); err == nil && exists {
-						if err := clientState.Update(obj); err != nil {
-							return err
-						}
-						h.OnUpdate(old, obj)
-					} else {
-						if err := clientState.Add(obj); err != nil {
-							return err
-						}
-						h.OnAdd(obj, isInitialList)
-					}
-					if recordLatency != nil {
-						recordLatency.record()
-					}
-				case cache.Deleted:
-					var obj any
-					obj, ok := d.Object.(cache.DeletedFinalStateUnknown)
-					if !ok {
-						var err error
-						metaObj, ok := d.Object.(meta.Object)
-						if !ok {
-							return fmt.Errorf("unexpected object %v", d.Object)
-						}
-						obj, err = convert(metaObj)
-						if err != nil && err != errPodTerminating {
-							return err
-						}
-					}
-
-					if err := clientState.Delete(obj); err != nil {
-						return err
-					}
-					h.OnDelete(obj)
-					if !ok && recordLatency != nil {
-						recordLatency.record()
-					}
-				}
-			}
-			return nil
+// transform returns a cache.TransformFunc that applies convert to objects of
+// objType's type. client-go may pass objects that were already transformed,
+// for example when the reflector replaces the queue's contents with its
+// WatchList temporary store, so all other objects are returned unchanged.
+func transform(objType runtime.Object, convert ToFunc) cache.TransformFunc {
+	src := reflect.TypeOf(objType)
+	return func(obj any) (any, error) {
+		if reflect.TypeOf(obj) != src {
+			return obj, nil
 		}
+		return convert(obj.(meta.Object))
 	}
 }
-
-const defaultResyncPeriod = 0

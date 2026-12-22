@@ -2,8 +2,12 @@ package plugin
 
 import (
 	"reflect"
+	"slices"
 	"sort"
+	"strings"
 	"testing"
+
+	"github.com/miekg/dns"
 )
 
 func TestZoneMatches(t *testing.T) {
@@ -23,6 +27,16 @@ func TestZoneMatches(t *testing.T) {
 	}
 }
 
+func TestZoneContains(t *testing.T) {
+	zones := Zones([]string{"example.org."})
+	if !zones.Contains("www.example.org.") {
+		t.Errorf("Expected %v to contain %v", zones, "www.example.org.")
+	}
+	if zones.Contains("example.com.") {
+		t.Errorf("Expected %v not to contain %v", zones, "example.com.")
+	}
+}
+
 func TestZoneNormalize(t *testing.T) {
 	zones := Zones([]string{"example.org", "Example.ORG.", "example.org."})
 	expected := "example.org."
@@ -31,6 +45,32 @@ func TestZoneNormalize(t *testing.T) {
 	for _, actual := range zones {
 		if actual != expected {
 			t.Errorf("Expected %v, got %v", expected, actual)
+		}
+	}
+}
+
+func TestSubDomainMatchesDNS(t *testing.T) {
+	names := []string{
+		"", ".", "..", "...", "com", "com.", "COM.", "notcom.",
+		"example.org", "example.org.", "Example.ORG.", "www.example.org.",
+		"a..b.", "a.b..", "*.example.org.", "*",
+		`foo\.bar.example.org.`, `foo\046bar.example.org.`, `a\\.b.example.`,
+		"xn--nxasmq6b.example.", "123.example.",
+		"www.com.", "www.com", "b.", "a..b.", "a..b", ".com.", "org", "ORG",
+		"notcom", "com.example.", "example.com.",
+		"bar.example.org.", "AZ.", "az.", "[.", "{.",
+	}
+	names = slices.Grow(names, 40)
+	for i := range 40 {
+		names = append(names, strings.Repeat("ab.", i)+"example.org.")
+	}
+	for _, parent := range names {
+		for _, child := range names {
+			got := subDomain(parent, child)
+			want := dns.IsSubDomain(parent, child)
+			if got != want {
+				t.Fatalf("subDomain(%q, %q)=%v, dns.IsSubDomain=%v", parent, child, got, want)
+			}
 		}
 	}
 }

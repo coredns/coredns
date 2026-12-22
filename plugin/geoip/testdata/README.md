@@ -26,6 +26,17 @@ func main() {
 	createCityDB("GeoLite2-UnknownDbType.mmdb", "UnknownDbType")
 	// Create ASN database.
 	createASNDB("GeoLite2-ASN.mmdb", "GeoLite2-ASN")
+	// Create an IPv4-only ASN database.
+	createASNDBWithOptions("GeoLite2-ASN-IPv4.mmdb", mmdbwriter.Options{
+		DatabaseType: "GeoLite2-ASN",
+		IPVersion:    4,
+	})
+	// Create an IPv6 ASN database without the IPv4-mapped alias (::ffff:0:0/96).
+	createASNDBWithOptions("GeoLite2-ASN-IPv6-NoIPv4Aliasing.mmdb", mmdbwriter.Options{
+		DatabaseType:        "GeoLite2-ASN",
+		IPVersion:           6,
+		DisableIPv4Aliasing: true,
+	})
 }
 
 func createCityDB(dbName, dbType string) {
@@ -153,6 +164,37 @@ func createASNDB(dbName, dbType string) {
 	}
 
 	// Write the DB to the filesystem.
+	fh, err := os.Create(dbName)
+	if err != nil {
+		log.Fatal(err)
+	}
+	_, err = writer.WriteTo(fh)
+	if err != nil {
+		log.Fatal(err)
+	}
+}
+
+// createASNDBWithOptions creates an ASN database that only holds a record for cidr.
+func createASNDBWithOptions(dbName string, opts mmdbwriter.Options) {
+	writer, err := mmdbwriter.New(opts)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	_, ip, err := net.ParseCIDR(cidr)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	record := mmdbtype.Map{
+		"autonomous_system_number":       mmdbtype.Uint64(12345),
+		"autonomous_system_organization": mmdbtype.String("Test ASN Organization"),
+	}
+
+	if err := writer.InsertFunc(ip, inserter.TopLevelMergeWith(record)); err != nil {
+		log.Fatal(err)
+	}
+
 	fh, err := os.Create(dbName)
 	if err != nil {
 		log.Fatal(err)

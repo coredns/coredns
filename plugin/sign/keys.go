@@ -3,6 +3,7 @@ package sign
 import (
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/rsa"
 	"fmt"
 	"io"
@@ -15,7 +16,6 @@ import (
 	"github.com/coredns/coredns/core/dnsserver"
 
 	"github.com/miekg/dns"
-	"golang.org/x/crypto/ed25519"
 )
 
 // Pair holds DNSSEC key information, both the public and private components are stored here.
@@ -59,7 +59,29 @@ func keyParse(c *caddy.Controller) ([]Pair, error) {
 			pairs = append(pairs, pair)
 		}
 	case "directory":
-		return nil, fmt.Errorf("directory: not implemented")
+		ds := c.RemainingArgs()
+		if len(ds) == 0 {
+			return nil, c.ArgErr()
+		}
+		for _, d := range ds {
+			dir := d
+			if !filepath.IsAbs(dir) && config.Root != "" {
+				dir = filepath.Join(config.Root, dir)
+			}
+
+			ks, err := filepath.Glob(filepath.Join(dir, "K*.key"))
+			if err != nil {
+				return nil, err
+			}
+			for _, k := range ks {
+				base := strings.TrimSuffix(k, ".key")
+				pair, err := readKeyPair(base+".key", base+".private")
+				if err != nil {
+					return nil, err
+				}
+				pairs = append(pairs, pair)
+			}
+		}
 	}
 
 	return pairs, nil

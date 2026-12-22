@@ -32,14 +32,48 @@ func TestSign(t *testing.T) {
 	if x := apex.Type(dns.TypeDS); len(x) != 0 {
 		t.Errorf("Expected %d DS records, got %d", 0, len(x))
 	}
-	if x := apex.Type(dns.TypeCDS); len(x) != 2 {
-		t.Errorf("Expected %d CDS records, got %d", 2, len(x))
+	if x := apex.Type(dns.TypeCDS); len(x) != 1 {
+		t.Errorf("Expected %d CDS records, got %d", 1, len(x))
+	} else if cds := x[0].(*dns.CDS); cds.DigestType != dns.SHA256 {
+		t.Errorf("Expected CDS digest type %d (SHA256), got %d", dns.SHA256, cds.DigestType)
 	}
 	if x := apex.Type(dns.TypeCDNSKEY); len(x) != 1 {
 		t.Errorf("Expected %d CDNSKEY record, got %d", 1, len(x))
 	}
 	if x := apex.Type(dns.TypeDNSKEY); len(x) != 1 {
 		t.Errorf("Expected %d DNSKEY record, got %d", 1, len(x))
+	}
+}
+
+func TestSignMultipleOrigins(t *testing.T) {
+	input := `sign testdata/db.miek.nl miek.nl example.org {
+		key file testdata/Kmiek.nl.+013+59725
+		directory testdata
+	}`
+	c := caddy.NewTestController("dns", input)
+	sign, err := parse(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sign.signers) != 2 {
+		t.Fatalf("Expected 2 signers, got %d", len(sign.signers))
+	}
+	for _, s := range sign.signers {
+		if x := s.keys[0].Public.Header().Name; x != s.origin {
+			t.Errorf("Expected DNSKEY owner name %s, got %s", s.origin, x)
+		}
+	}
+
+	z, err := sign.signers[0].Sign(time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	apex, _ := z.Search("miek.nl.")
+	if x := apex.Type(dns.TypeDNSKEY); len(x) != 1 {
+		t.Errorf("Expected %d DNSKEY record at %s, got %d", 1, "miek.nl.", len(x))
+	}
+	if x := apex.Type(dns.TypeCDNSKEY); len(x) != 1 {
+		t.Errorf("Expected %d CDNSKEY record at %s, got %d", 1, "miek.nl.", len(x))
 	}
 }
 

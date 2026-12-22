@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -44,6 +45,9 @@ func (fakeRoute53) ListResourceRecordSets(_ context.Context, in *route53.ListRes
 		{"SOA", "org.", "ns-1536.awsdns-00.co.uk. awsdns-hostmaster.amazon.com. 1 7200 900 1209600 86400", "1234567890"},
 		{"NS", "com.", "ns-1536.awsdns-00.co.uk.", "1234567890"},
 		{"A", "split-example.gov.", "1.2.3.4", "1234567890"},
+		// TXT values escape a quotation mark as \" and octets above 126 as \DDD.
+		{"TXT", "quote.example.org.", `"This string includes \"quotation marks\"."`, "1234567890"},
+		{"TXT", "octal.example.org.", `"caf\351"`, "1234567890"},
 		// Unsupported type should be ignored.
 		{"YOLO", "swag.", "foobar", "1234567890"},
 		// Hosted zone with the same name, but a different id.
@@ -216,6 +220,18 @@ func TestRoute53(t *testing.T) {
 				"www.example.org.	300	IN	A	1.2.3.4",
 			},
 		},
+		// 13. TXT value with an escaped quotation mark.
+		{
+			qname:      "quote.example.org",
+			qtype:      dns.TypeTXT,
+			wantAnswer: []string{`quote.example.org.	300	IN	TXT	"This string includes \"quotation marks\"."`},
+		},
+		// 14. TXT value with an octal escape above 127 (\351 octal is \233 in RFC 1035's decimal form).
+		{
+			qname:      "octal.example.org",
+			qtype:      dns.TypeTXT,
+			wantAnswer: []string{`octal.example.org.	300	IN	TXT	"caf\233"`},
+		},
 	}
 
 	for ti, tc := range tests {
@@ -290,6 +306,59 @@ func TestMaybeUnescape(t *testing.T) {
 		}
 		if tc.want != got {
 			t.Errorf("Test %d: Expected unescaped: `%s', but got: `%s'", ti, tc.want, got)
+		}
+	}
+}
+
+// pagedRoute53 returns one record per page and counts the list requests.
+type pagedRoute53 struct {
+	fakeRoute53
+	names []string
+	calls int
+}
+
+func (p *pagedRoute53) ListResourceRecordSets(_ context.Context, in *route53.ListResourceRecordSetsInput, _ ...func(*route53.Options)) (*route53.ListResourceRecordSetsOutput, error) {
+	p.calls++
+	i := 0
+	if in.StartRecordName != nil {
+		i = slices.Index(p.names, aws.ToString(in.StartRecordName))
+	}
+	out := &route53.ListResourceRecordSetsOutput{
+		ResourceRecordSets: []types.ResourceRecordSet{{
+			Name:            aws.String(p.names[i]),
+			Type:            types.RRTypeA,
+			TTL:             aws.Int64(300),
+			ResourceRecords: []types.ResourceRecord{{Value: aws.String("1.2.3.4")}},
+		}},
+	}
+	if i+1 < len(p.names) {
+		out.IsTruncated = true
+		out.NextRecordName = aws.String(p.names[i+1])
+		out.NextRecordType = types.RRTypeA
+	}
+	return out, nil
+}
+
+func TestUpdateZonesListsEachPageOnce(t *testing.T) {
+	for _, names := range [][]string{
+		{"a.example.org."},
+		{"a.example.org.", "b.example.org.", "c.example.org."},
+	} {
+		client := &pagedRoute53{names: names}
+		r, err := New(t.Context(), client, map[string][]string{"example.org.": {"1234567890"}}, time.Minute)
+		if err != nil {
+			t.Fatalf("Failed to create route53: %v", err)
+		}
+		if err := r.updateZones(t.Context()); err != nil {
+			t.Fatalf("Failed to update zones: %v", err)
+		}
+		if client.calls != len(names) {
+			t.Errorf("Expected %d list requests for %d pages, got %d", len(names), len(names), client.calls)
+		}
+		for _, name := range names {
+			if _, ok := r.zones["example.org."][0].z.Search(name); !ok {
+				t.Errorf("Expected %s to be in the zone", name)
+			}
 		}
 	}
 }

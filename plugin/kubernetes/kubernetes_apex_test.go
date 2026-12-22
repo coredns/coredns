@@ -37,6 +37,23 @@ var kubeApexCases = []test.Case{
 		},
 	},
 	{
+		Qname: "ClUsTeR.LoCaL.", Qtype: dns.TypeNS,
+		Rcode: dns.RcodeSuccess,
+		Answer: []dns.RR{
+			test.NS("ClUsTeR.LoCaL. 5     IN      NS     ns.dns.ClUsTeR.LoCaL."),
+		},
+		Extra: []dns.RR{
+			test.A("ns.dns.ClUsTeR.LoCaL.   5       IN      A       127.0.0.1"),
+		},
+	},
+	{
+		Qname: "Ns.DnS.ClUsTeR.LoCaL.", Qtype: dns.TypeA,
+		Rcode: dns.RcodeSuccess,
+		Answer: []dns.RR{
+			test.A("Ns.DnS.ClUsTeR.LoCaL.   5       IN      A       127.0.0.1"),
+		},
+	},
+	{
 		Qname: "cluster.local.", Qtype: dns.TypeA,
 		Rcode: dns.RcodeSuccess,
 		Ns: []dns.RR{

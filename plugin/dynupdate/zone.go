@@ -178,18 +178,27 @@ func sameRR(a, b dns.RR) bool {
 	if a == nil || b == nil {
 		return false
 	}
+	if _, ok := a.(*dns.RR_Header); ok {
+		return false
+	}
+	if _, ok := b.(*dns.RR_Header); ok {
+		return false
+	}
+
+	ah, bh := a.Header(), b.Header()
+	if ah.Rrtype != bh.Rrtype || !strings.EqualFold(ah.Name, bh.Name) {
+		return false
+	}
 
 	// dns.IsDuplicate implements miekg/dns's generated, type-aware RDATA
 	// comparison and deliberately ignores TTL. UPDATE delete records use
 	// CLASS NONE on the wire, while the corresponding zone RR has the zone
-	// class, so normalize both classes before comparing.
-	left, right := dns.Copy(a), dns.Copy(b)
-	if left == nil || right == nil {
-		return false
+	// class. Only copy when normalizing the class, without changing the input.
+	if ah.Class != bh.Class {
+		b = dns.Copy(b)
+		b.Header().Class = ah.Class
 	}
-	left.Header().Class = dns.ClassINET
-	right.Header().Class = dns.ClassINET
-	return dns.IsDuplicate(left, right)
+	return dns.IsDuplicate(a, b)
 }
 
 func sameRRset(have, want []dns.RR) bool {

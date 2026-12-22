@@ -99,8 +99,10 @@ func setup(c *caddy.Controller) error {
 				if !c.NextArg() {
 					return plugin.Error("route53", c.ArgErr())
 				}
+				// The option runs after the block is parsed, when c.Val() has moved on.
+				endpoint := c.Val()
 				clientOpts = append(clientOpts, func(o *route53.Options) {
-					o.BaseEndpoint = aws.String(c.Val())
+					o.BaseEndpoint = aws.String(endpoint)
 				})
 			case "upstream":
 				c.RemainingArgs() // eats args

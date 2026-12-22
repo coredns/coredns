@@ -139,3 +139,46 @@ func testMetadata(t *testing.T, state request.Request, geoIP *GeoIP, label, expe
 			label, expectedValue, value)
 	}
 }
+
+// TestMetadataSubnetIPv4 checks that an IPv4 address received through EDNS0
+// Client Subnet is looked up as native IPv4. The fixtures only hold a record
+// for the ECS address, so the test also fails if the resolver's IP is used.
+func TestMetadataSubnetIPv4(t *testing.T) {
+	tests := []struct {
+		name   string
+		dbPath string
+	}{
+		{"IPv4-only database", asnIPv4DBPath},
+		{"IPv6 database without IPv4 aliasing", asnIPv6NoAliasingDBPath},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			geoIP, err := newGeoIP(tc.dbPath, true)
+			if err != nil {
+				t.Fatalf("unable to create geoIP plugin: %v", err)
+			}
+
+			state := request.Request{
+				Req: new(dns.Msg),
+				W:   &test.ResponseWriter{RemoteIP: "127.0.0.1"},
+			}
+			state.Req.SetEdns0(4096, false)
+			// Pack and unpack, so the option looks like one received from a client:
+			// an IPv4 subnet then carries its address in the 16 byte IPv4-mapped form.
+			o := state.Req.IsEdns0()
+			o.Option = append(o.Option, &dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 32, Address: net.ParseIP("81.2.69.142").To4()})
+			buf, err := state.Req.Pack()
+			if err != nil {
+				t.Fatal(err)
+			}
+			state.Req = new(dns.Msg)
+			if err := state.Req.Unpack(buf); err != nil {
+				t.Fatal(err)
+			}
+
+			testMetadata(t, state, geoIP, "geoip/asn/number", "12345")
+			testMetadata(t, state, geoIP, "geoip/asn/org", "Test ASN Organization")
+		})
+	}
+}

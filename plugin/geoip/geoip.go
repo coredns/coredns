@@ -90,9 +90,14 @@ func (g GeoIP) Metadata(ctx context.Context, state request.Request) context.Cont
 		if o := state.Req.IsEdns0(); o != nil {
 			for _, s := range o.Option {
 				if e, ok := s.(*dns.EDNS0_SUBNET); ok {
-					// e.Address is still a net.IP type
+					// Convert the ECS address from net.IP (miekg/dns) to netip.Addr
+					// as required by the GeoIP reader.
 					if addr, ok := netip.AddrFromSlice(e.Address); ok {
-						srcIP = addr
+						// IPv4 ECS addresses are unpacked as IPv4-mapped IPv6 addresses.
+						// Normalize them to native IPv4 so lookups work with IPv4-only
+						// databases and IPv6 databases without IPv4-mapped aliases.
+						// Native IPv6 addresses remain unchanged.
+						srcIP = addr.Unmap()
 					} else {
 						log.Debugf("Failed to parse EDNS0 subnet address %v", e.Address)
 					}
