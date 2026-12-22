@@ -7,8 +7,10 @@ import (
 	"github.com/miekg/dns"
 )
 
+// isDefaultNS reports whether name is the nameserver name ns.dns.<zone>. Zone keeps the case
+// of the query, so compare it case-insensitively.
 func isDefaultNS(name, zone string) bool {
-	return strings.Index(name, defaultNSName) == 0 && strings.Index(name, zone) == len(defaultNSName)
+	return strings.HasPrefix(name, defaultNSName) && strings.EqualFold(name[len(defaultNSName):], zone)
 }
 
 // nsAddrs returns the A or AAAA records for the CoreDNS service in the cluster. If the service cannot be found,

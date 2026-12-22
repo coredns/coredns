@@ -13,8 +13,6 @@ import (
 	"github.com/coredns/caddy"
 	"github.com/coredns/coredns/core/dnsserver"
 	clog "github.com/coredns/coredns/plugin/pkg/log"
-
-	"go.uber.org/automaxprocs/maxprocs"
 )
 
 func init() {
@@ -68,11 +66,6 @@ func Run() {
 	if plugins {
 		fmt.Println(caddy.DescribePlugins())
 		os.Exit(0)
-	}
-
-	_, err := maxprocs.Set(maxprocs.Logger(log.Printf))
-	if err != nil {
-		clog.Warningf("Failed to set GOMAXPROCS: %v", err)
 	}
 
 	// Get Corefile input
