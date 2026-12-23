@@ -64,10 +64,12 @@ func loadCAPool(caFile string) (*x509.CertPool, error) {
 	return pool, nil
 }
 
-// listen starts accepting incoming connections.
+// listen starts accepting incoming connections. It can be called again after close.
 func (l *listener) listen() error {
 	var ln net.Listener
 	var err error
+
+	l.quit = make(chan struct{})
 
 	switch l.proto {
 	case "tls":
@@ -124,23 +126,23 @@ func (l *listener) listen() error {
 	}
 
 	l.ln = ln
-	go l.acceptLoop()
+	go l.acceptLoop(ln, l.quit)
 	return nil
 }
 
 // acceptLoop accepts new incoming connections and spawns a goroutine for each.
-func (l *listener) acceptLoop() {
+func (l *listener) acceptLoop(ln net.Listener, quit chan struct{}) {
 	for {
 		select {
-		case <-l.quit:
+		case <-quit:
 			return
 		default:
 		}
 
-		conn, err := l.ln.Accept()
+		conn, err := ln.Accept()
 		if err != nil {
 			select {
-			case <-l.quit:
+			case <-quit:
 				return
 			default:
 				l.logger.Warningf("Error accepting dnstap connection: %v", err)

@@ -197,7 +197,7 @@ func setup(c *caddy.Controller) error {
 
 	for i := range dnstaps {
 		dnstap := dnstaps[i]
-		c.OnStartup(func() error {
+		startup := func() error {
 			// Start outgoing connection if configured
 			if dnstap.io != nil {
 				if err := dnstap.io.(*dio).connect(); err != nil {
@@ -211,9 +211,22 @@ func setup(c *caddy.Controller) error {
 				}
 			}
 			return nil
+		}
+		c.OnStartup(startup)
+
+		// If a reload fails, start again what OnRestart stopped. A failed OnRestart of an
+		// earlier plugin skips this one, and then dnstap is still running.
+		stopped := false
+		c.OnRestartFailed(func() error {
+			if !stopped {
+				return nil
+			}
+			stopped = false
+			return startup()
 		})
 
 		c.OnRestart(func() error {
+			stopped = true
 			if dnstap.io != nil {
 				dnstap.io.(*dio).close()
 			}
