@@ -27,6 +27,8 @@ const (
 	NoData
 	// ServerFailure indicates a server failure during the lookup.
 	ServerFailure
+	// YXDomain indicates a DNAME substitution produced a name that is too long.
+	YXDomain
 )
 
 // Lookup looks up qname and qtype in the zone. When do is true DNSSEC records are included.
@@ -118,7 +120,19 @@ func (z *Zone) Lookup(ctx context.Context, state request.Request, qname string) 
 		if dnamerrs := elem.Type(dns.TypeDNAME); dnamerrs != nil {
 			// Only one DNAME is allowed per name. We just pick the first one to synthesize from.
 			dname := dnamerrs[0]
-			if cname := synthesizeCNAME(state.Name(), dname.(*dns.DNAME)); cname != nil {
+			cname, ok := synthesizeCNAME(state.Name(), dname.(*dns.DNAME))
+			if !ok {
+				// RFC 6672 section 2.2: a substitution that produces a name longer
+				// than 255 octets is answered with YXDOMAIN, carrying the DNAME
+				// and its signature as proof.
+				if do {
+					sigs := elem.Type(dns.TypeRRSIG)
+					sigs = rrutil.SubTypeSignature(sigs, dns.TypeDNAME)
+					dnamerrs = append(dnamerrs, sigs...)
+				}
+				return dnamerrs, nil, nil, YXDomain
+			}
+			if cname != nil {
 				// A DNAME substitution that does not change the name can only loop.
 				if plugin.Name(cname.Hdr.Name).Equal(cname.Target) {
 					return nil, nil, nil, ServerFailure
