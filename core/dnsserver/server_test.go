@@ -559,3 +559,38 @@ func TestUDPDecorateWriterFunc(t *testing.T) {
 		t.Errorf("expected the decorated writer to observe the response write")
 	}
 }
+
+// Stop can run before caddy's Serve goroutines do, for example when an
+// instance is stopped right after it started. The servers must then not
+// start, or they would serve forever and the instance would never finish.
+func TestServeAfterStop(t *testing.T) {
+	s, err := NewServer("127.0.0.1:0", []*Config{testConfig("dns", testPlugin{})})
+	if err != nil {
+		t.Fatalf("NewServer() failed: %v", err)
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Stop(); err != nil {
+		t.Fatalf("Stop() = %v", err)
+	}
+
+	done := make(chan string, 2)
+	go func() { _ = s.Serve(l); done <- "Serve" }()
+	go func() { _ = s.ServePacket(pc); done <- "ServePacket" }()
+	for range 2 {
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("server started after Stop")
+		}
+	}
+	if _, err := l.Accept(); err == nil {
+		t.Error("Serve left the listener open")
+	}
+}

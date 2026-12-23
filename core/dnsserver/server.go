@@ -106,6 +106,7 @@ type Server struct {
 	// Ensure Stop is idempotent when invoked concurrently (e.g., during reload and SIGTERM).
 	stopOnce sync.Once
 	stopErr  error
+	stopped  bool // set by Stop, protected by m
 }
 
 // MetadataCollector is a plugin that can retrieve metadata functions from all metadata providing plugins
@@ -215,8 +216,12 @@ var _ caddy.GracefulServer = &Server{}
 // This implements caddy.TCPServer interface.
 func (s *Server) Serve(l net.Listener) error {
 	s.m.Lock()
+	if s.stopped {
+		s.m.Unlock()
+		return l.Close()
+	}
 
-	s.server[tcp] = &dns.Server{Listener: l,
+	srv := &dns.Server{Listener: l,
 		Net:           "tcp",
 		TsigSecret:    s.TsigSecret,
 		MsgAcceptFunc: s.msgAcceptFunc(),
@@ -231,10 +236,10 @@ func (s *Server) Serve(l net.Listener) error {
 			ctx = context.WithValue(ctx, LoopKey{}, 0)
 			s.ServeDNS(ctx, w, r)
 		})}
-
+	s.server[tcp] = srv
 	s.m.Unlock()
 
-	return s.server[tcp].ActivateAndServe()
+	return srv.ActivateAndServe()
 }
 
 // ServePacket starts the server with an existing packetconn. It blocks until the server stops.
@@ -247,14 +252,19 @@ func (s *Server) ServePacket(p net.PacketConn) error {
 		dw = s.udpDecorateWriterFunc(s)
 	}
 	s.m.Lock()
-	s.server[udp] = &dns.Server{PacketConn: p, Net: "udp", Handler: dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
+	if s.stopped {
+		s.m.Unlock()
+		return p.Close()
+	}
+	srv := &dns.Server{PacketConn: p, Net: "udp", Handler: dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
 		ctx := context.WithValue(context.Background(), Key{}, s)
 		ctx = context.WithValue(ctx, LoopKey{}, 0)
 		s.ServeDNS(ctx, withUDPLocalAddr(w), r)
 	}), TsigSecret: s.TsigSecret, MsgAcceptFunc: s.msgAcceptFunc(), DecorateWriter: dw}
+	s.server[udp] = srv
 	s.m.Unlock()
 
-	return s.server[udp].ActivateAndServe()
+	return srv.ActivateAndServe()
 }
 
 // Listen implements caddy.TCPServer interface.
@@ -302,6 +312,9 @@ func (s *Server) Stop() error {
 
 		var wg sync.WaitGroup
 		s.m.Lock()
+		// Serve and ServePacket check this, so a server that has not been
+		// created yet will not start.
+		s.stopped = true
 		for _, s1 := range s.server {
 			// We might not have started and initialized the full set of servers
 			if s1 == nil {
@@ -309,7 +322,17 @@ func (s *Server) Stop() error {
 			}
 
 			wg.Go(func() {
-				s1.ShutdownContext(ctx)
+				// A server that is created but not yet activated reports that it is
+				// not started and leaves its listener open. Close the listener
+				// ourselves so that ActivateAndServe returns once it runs.
+				if err := s1.ShutdownContext(ctx); err != nil && ctx.Err() == nil {
+					if s1.Listener != nil {
+						s1.Listener.Close()
+					}
+					if s1.PacketConn != nil {
+						s1.PacketConn.Close()
+					}
+				}
 			})
 		}
 		s.m.Unlock()
