@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/coredns/coredns/core/dnsserver"
+	"github.com/coredns/coredns/plugin"
 	"github.com/coredns/coredns/plugin/file/rrutil"
 	"github.com/coredns/coredns/plugin/file/tree"
 	"github.com/coredns/coredns/plugin/metadata"
@@ -42,7 +43,7 @@ func (z *Zone) Lookup(ctx context.Context, state request.Request, qname string) 
 		return nil, nil, nil, ServerFailure
 	}
 
-	if qname == z.origin {
+	if plugin.Name(qname).Equal(z.origin) {
 		switch qtype {
 		case dns.TypeSOA:
 			return ap.soa(do), ap.ns(do), nil, Success
@@ -119,7 +120,7 @@ func (z *Zone) Lookup(ctx context.Context, state request.Request, qname string) 
 			dname := dnamerrs[0]
 			if cname := synthesizeCNAME(state.Name(), dname.(*dns.DNAME)); cname != nil {
 				// A DNAME substitution that does not change the name can only loop.
-				if dns.CanonicalName(cname.Hdr.Name) == dns.CanonicalName(cname.Target) {
+				if plugin.Name(cname.Hdr.Name).Equal(cname.Target) {
 					return nil, nil, nil, ServerFailure
 				}
 
@@ -303,7 +304,7 @@ func closerENTExists(tr *tree.Tree, qname, wildcardName string) bool {
 	offset, end := dns.NextLabel(name, 0)
 	for !end {
 		name = name[offset:]
-		if name == parent || !dns.IsSubDomain(parent, name) {
+		if !plugin.Name(parent).Contains(name) {
 			return false
 		}
 		if hasDescendant(tr, name) {
@@ -317,7 +318,7 @@ func closerENTExists(tr *tree.Tree, qname, wildcardName string) bool {
 // hasDescendant reports whether the tree contains a name strictly below name.
 func hasDescendant(tr *tree.Tree, name string) bool {
 	x, found := tr.Next(name)
-	return found && tree.Less(x, name) != 0 && dns.IsSubDomain(name, x.Name())
+	return found && plugin.Name(name).Contains(x.Name())
 }
 
 // nsecOwner returns the element whose NSEC covers the names right after prev in
@@ -392,7 +393,7 @@ func (z *Zone) externalLookup(ctx context.Context, state request.Request, tr *tr
 	if ns, extra, ok := z.findDelegation(tr, targetName, qtype, do, elem); ok {
 		return rrs, ns, extra, Delegation
 	}
-	if elem == nil || (qtype == dns.TypeNS || qtype == dns.TypeSOA && targetName == z.origin) {
+	if elem == nil || (qtype == dns.TypeNS || qtype == dns.TypeSOA && plugin.Name(targetName).Equal(z.origin)) {
 		lookupRRs, result := z.doLookup(ctx, state, targetName, qtype)
 		rrs = append(rrs, lookupRRs...)
 		return rrs, z.authority(do, result), z.additionalProcessing(rrs, do), result
@@ -404,7 +405,7 @@ Redo:
 	cname := elem.Type(dns.TypeCNAME)
 	if len(cname) > 0 {
 		// A CNAME that points to its own owner name can only loop.
-		if dns.CanonicalName(cname[0].Header().Name) == dns.CanonicalName(cname[0].(*dns.CNAME).Target) {
+		if plugin.Name(cname[0].Header().Name).Equal(cname[0].(*dns.CNAME).Target) {
 			return nil, nil, nil, ServerFailure
 		}
 
@@ -420,7 +421,7 @@ Redo:
 		if ns, extra, ok := z.findDelegation(tr, targetName, qtype, do, elem); ok {
 			return rrs, ns, extra, Delegation
 		}
-		if elem == nil || (qtype == dns.TypeNS || qtype == dns.TypeSOA && targetName == z.origin) {
+		if elem == nil || (qtype == dns.TypeNS || qtype == dns.TypeSOA && plugin.Name(targetName).Equal(z.origin)) {
 			lookupRRs, result := z.doLookup(ctx, state, targetName, qtype)
 			rrs = append(rrs, lookupRRs...)
 			return rrs, z.authority(do, result), z.additionalProcessing(rrs, do), result
@@ -475,7 +476,7 @@ func (z *Zone) findDelegation(tr *tree.Tree, qname string, qtype uint16, do bool
 // the cut itself is answered by the parent zone instead of returning a referral.
 func delegationFromElem(tr *tree.Tree, elem *tree.Elem, qname string, qtype uint16, do bool) (ns, extra []dns.RR, ok bool) {
 	ns = elem.Type(dns.TypeNS)
-	if ns == nil || (qtype == dns.TypeDS && elem.Name() == qname) {
+	if ns == nil || (qtype == dns.TypeDS && plugin.Name(elem.Name()).Equal(qname)) {
 		return nil, nil, false
 	}
 
@@ -530,15 +531,15 @@ func (z *Zone) additionalProcessing(answer []dns.RR, do bool) (extra []dns.RR) {
 		case *dns.HTTPS:
 			name = x.Target
 		}
-		if len(name) == 0 || !dns.IsSubDomain(z.origin, name) {
+		if len(name) == 0 || !plugin.Name(z.origin).Matches(name) {
 			continue
 		}
 
 		// The answer can reference one target more than once, e.g. two MX records that only
-		// differ in preference. Its addresses belong in the additional section once. Compare
-		// canonically: SRV targets are not lowercased on insert (see Zone.Insert), while the
-		// zone's tree matches names case-insensitively.
-		target := dns.CanonicalName(name)
+		// differ in preference. Its addresses belong in the additional section once.
+		// Compare normalized names as [Zone.Insert] preserves case of names in RDATA,
+		// while the zone's tree matches names case-insensitively.
+		target := plugin.Name(name).Normalize()
 		if _, ok := lookup[target]; ok {
 			continue
 		}

@@ -353,9 +353,6 @@ func newNameRule(nextAction string, args ...string) (Rule, error) {
 
 	switch matchType {
 	case ExactMatch:
-		if _, err := isValidRegexPattern(rewriteQuestionTo, rewriteQuestionFrom); err != nil {
-			return nil, err
-		}
 		return newExactNameRule(nextAction, rewriteQuestionFrom, rewriteQuestionTo, answers), nil
 	case PrefixMatch:
 		return newPrefixNameRule(nextAction, auto, rewriteQuestionFrom, rewriteQuestionTo, answers), nil
