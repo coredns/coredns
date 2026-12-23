@@ -58,7 +58,7 @@ func templateParse(c *caddy.Controller) (handler Handler, err error) {
 		if !c.NextArg() {
 			return handler, c.ArgErr()
 		}
-		class, ok := dns.StringToClass[c.Val()]
+		class, ok := dns.StringToClass[strings.ToUpper(c.Val())]
 		if !ok {
 			return handler, c.Errf("invalid query class %s", c.Val())
 		}
@@ -67,6 +67,9 @@ func templateParse(c *caddy.Controller) (handler Handler, err error) {
 			return handler, c.ArgErr()
 		}
 		qtype, ok := dns.StringToType[c.Val()]
+		if !ok {
+			qtype, ok = dns.StringToType[strings.ToUpper(c.Val())]
+		}
 		if !ok {
 			return handler, c.Errf("invalid RR class %s", c.Val())
 		}
@@ -180,7 +183,7 @@ func templateParse(c *caddy.Controller) (handler Handler, err error) {
 				if !c.NextArg() {
 					return handler, c.ArgErr()
 				}
-				rcode, ok := dns.StringToRcode[c.Val()]
+				rcode, ok := dns.StringToRcode[strings.ToUpper(c.Val())]
 				if !ok {
 					return handler, c.Errf("unknown rcode %s", c.Val())
 				}

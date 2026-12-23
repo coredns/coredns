@@ -3,6 +3,7 @@ package sign
 import (
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/rsa"
 	"fmt"
 	"io"
@@ -15,7 +16,6 @@ import (
 	"github.com/coredns/coredns/core/dnsserver"
 
 	"github.com/miekg/dns"
-	"golang.org/x/crypto/ed25519"
 )
 
 // Pair holds DNSSEC key information, both the public and private components are stored here.

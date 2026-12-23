@@ -171,6 +171,8 @@ func TestRewriteNamePrefixSuffixAutoAnswer(t *testing.T) {
 		{"stop", []string{"suffix", "com", "org", "answer", "auto"}, "foo.example.com.", "foo.example.org.", "foo.example.com."},
 		{"stop", []string{"suffix", ".com", ".org", "answer", "auto"}, "foo.example.com.", "foo.example.org.", "foo.example.com."},
 		{"stop", []string{"suffix", ".ingress.coredns.rocks", "nginx.coredns.rocks", "answer", "auto"}, "coredns.ingress.coredns.rocks.", "corednsnginx.coredns.rocks.", "coredns.ingress.coredns.rocks."},
+		{"stop", []string{"prefix", "café", "bar", "answer", "auto"}, `caf\195\169.example.com.`, "bar.example.com.", `caf\195\169.example.com.`},
+		{"stop", []string{"suffix", "café.example", "example.org", "answer", "auto"}, `foo.caf\195\169.example.`, "foo.example.org.", `foo.caf\195\169.example.`},
 	}
 	for i, tc := range tests {
 		r, err := newNameRule(tc.next, tc.args...)
@@ -218,6 +220,7 @@ func TestRewriteNameExactAnswer(t *testing.T) {
 		{"stop", []string{"exact", "coredns.rocks", "service.consul"}, "coredns.rocks.", "service.consul.", "coredns.rocks."},
 		{"stop", []string{"exact", "coredns.rocks.", "service.consul."}, "coredns.rocks.", "service.consul.", "coredns.rocks."},
 		{"stop", []string{"exact", "coredns.org.", "service.consul."}, "coredns.rocks.", "coredns.rocks.", "coredns.rocks."},
+		{"stop", []string{"exact", "coredns.rocks", "café.example"}, "coredns.rocks.", `caf\195\169.example.`, "coredns.rocks."},
 	}
 	for i, tc := range tests {
 		r, err := newNameRule(tc.next, tc.args...)
@@ -331,6 +334,13 @@ func TestNewNameRule(t *testing.T) {
 		{"stop", []string{"suffix", "staging.mydomain.com.", "coredns.rock.", "answer", "value", "(.*).coredns.rock", "{1}.staging.mydomain.com", "answer", "value", "(.*).coredns.rock", "{1}.staging.mydomain.com"}, false},
 		{"stop", []string{"suffix", "staging.mydomain.com.", "coredns.rock.", "answer", "value", "(.*).coredns.rock", "{1}.staging.mydomain.com", "name", "(.*).coredns.rock", "{1}.staging.mydomain.com"}, false},
 		{"stop", []string{"suffix", "staging.mydomain.com.", "coredns.rock.", "answer", "value", "(.*).coredns.rock", "{1}.staging.mydomain.com", "value", "(.*).coredns.rock"}, true},
+
+		{"stop", []string{"exact", "coredns.rocks", "café.example"}, false},
+		{"stop", []string{"exact", "coredns.rocks", `\*.example`}, false},
+
+		// {1} is NOT regex capture group, but literal label
+		{"stop", []string{"exact", "{1}.coredns.rocks", "service.consul"}, false},
+		{"stop", []string{"exact", "coredns.rocks", "{1}.service.consul"}, false},
 	}
 	for i, tc := range tests {
 		failed := false

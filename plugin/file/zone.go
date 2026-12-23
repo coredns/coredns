@@ -4,10 +4,10 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
+	"github.com/coredns/coredns/plugin"
 	"github.com/coredns/coredns/plugin/file/tree"
 	"github.com/coredns/coredns/request"
 
@@ -53,7 +53,7 @@ type Apex struct {
 // NewZone returns a new zone.
 func NewZone(name, file string) *Zone {
 	return &Zone{
-		origin:         dns.Fqdn(name),
+		origin:         plugin.Name(name).Normalize(),
 		origLen:        dns.CountLabel(dns.Fqdn(name)),
 		file:           filepath.Clean(file),
 		Tree:           &tree.Tree{},
@@ -86,26 +86,57 @@ func (z *Zone) CopyWithoutApex() *Zone {
 	return z1
 }
 
+// normalizeTarget normalizes name that appears in RDATA without altering its protocol meaning.
+func normalizeTarget(n string, fold bool) string {
+	if fold {
+		return plugin.Name(n).NormalizeEscapeAndFold()
+	}
+	return plugin.Name(n).NormalizeEscape()
+}
+
 // Insert inserts r into z.
+//
+// Escapes in RDATA names are normalized. Case is preserved except for NS, SOA, CNAME and MX resource records.
 func (z *Zone) Insert(r dns.RR) error {
-	r.Header().Name = dns.CanonicalName(canonicalEscape(r.Header().Name))
+	h := r.Header()
+	// Zone text keeps escapes and case as written (see escape_test.go), while names decoded from
+	// wire have canonical escapes. Normalized owners are served consistently and compress against
+	// each other.
+	h.Name = plugin.Name(h.Name).Normalize()
 
-	switch h := r.Header().Rrtype; h {
+	// In general folding of names in RDATA should follow zone admin choice.
+	// Known special cases are explicitly documented.
+	switch h.Rrtype {
 	case dns.TypeNS:
-		r.(*dns.NS).Ns = strings.ToLower(r.(*dns.NS).Ns)
+		// Fold for backward compatibility.
+		r.(*dns.NS).Ns = normalizeTarget(r.(*dns.NS).Ns, true)
 
-		if r.Header().Name == z.origin {
+		if h.Name == z.origin {
 			z.NS = append(z.NS, r)
 			return nil
 		}
 	case dns.TypeSOA:
-		r.(*dns.SOA).Ns = strings.ToLower(r.(*dns.SOA).Ns)
-		r.(*dns.SOA).Mbox = strings.ToLower(r.(*dns.SOA).Mbox)
+		// Fold for backward compatibility.
+		r.(*dns.SOA).Ns = normalizeTarget(r.(*dns.SOA).Ns, true)
+		r.(*dns.SOA).Mbox = normalizeTarget(r.(*dns.SOA).Mbox, true)
 
 		z.SOA = r.(*dns.SOA)
 		return nil
-	case dns.TypeNSEC3, dns.TypeNSEC3PARAM:
-		return fmt.Errorf("NSEC3 zone is not supported, dropping RR: %s for zone: %s", r.Header().Name, z.origin)
+	case dns.TypeSRV:
+		// No folding: SRV target does not participate in compression.
+		r.(*dns.SRV).Target = normalizeTarget(r.(*dns.SRV).Target, false)
+	case dns.TypeCNAME:
+		// Fold for backward compatibility.
+		r.(*dns.CNAME).Target = normalizeTarget(r.(*dns.CNAME).Target, true)
+	case dns.TypePTR:
+		// No folding: DNS Service Discovery displays leftmost label to the user.
+		r.(*dns.PTR).Ptr = normalizeTarget(r.(*dns.PTR).Ptr, false)
+	case dns.TypeMX:
+		// Fold for backward compatibility.
+		r.(*dns.MX).Mx = normalizeTarget(r.(*dns.MX).Mx, true)
+	case dns.TypeDNAME:
+		// No folding: target is spliced into synthesized CNAMEs as written.
+		r.(*dns.DNAME).Target = normalizeTarget(r.(*dns.DNAME).Target, false)
 	case dns.TypeRRSIG:
 		x := r.(*dns.RRSIG)
 		switch x.TypeCovered {
@@ -113,21 +144,19 @@ func (z *Zone) Insert(r dns.RR) error {
 			z.SIGSOA = append(z.SIGSOA, x)
 			return nil
 		case dns.TypeNS:
-			if r.Header().Name == z.origin {
+			if h.Name == z.origin {
 				z.SIGNS = append(z.SIGNS, x)
 				return nil
 			}
 		}
-	case dns.TypeCNAME:
-		r.(*dns.CNAME).Target = strings.ToLower(r.(*dns.CNAME).Target)
-	case dns.TypeMX:
-		r.(*dns.MX).Mx = strings.ToLower(r.(*dns.MX).Mx)
-	case dns.TypeSRV:
-		r.(*dns.SRV).Target = strings.ToLower(r.(*dns.SRV).Target)
+	case dns.TypeNSEC3, dns.TypeNSEC3PARAM:
+		return fmt.Errorf("NSEC3 zone is not supported, dropping RR: %s for zone: %s", h.Name, z.origin)
 	case dns.TypeSVCB:
-		r.(*dns.SVCB).Target = strings.ToLower(r.(*dns.SVCB).Target)
+		// No folding: Folding target breaks pre-signed zones.
+		r.(*dns.SVCB).Target = normalizeTarget(r.(*dns.SVCB).Target, false)
 	case dns.TypeHTTPS:
-		r.(*dns.HTTPS).Target = strings.ToLower(r.(*dns.HTTPS).Target)
+		// No folding: Folding target breaks pre-signed zones.
+		r.(*dns.HTTPS).Target = normalizeTarget(r.(*dns.HTTPS).Target, false)
 	}
 
 	z.Tree.Insert(r)
@@ -217,28 +246,4 @@ func (z *Zone) getSOA() *dns.SOA {
 	z.RLock()
 	defer z.RUnlock()
 	return z.SOA
-}
-
-// canonicalEscape normalizes the escape representation of name. RFC 1035
-// §5.1 lets the same byte be written as \DDD (decimal) or \c (literal
-// character), and miekg/dns's zone parser preserves whichever form
-// appeared in the input. Wire format has no such freedom, so packing
-// then unpacking yields the canonical text representation that incoming
-// queries use. Without this, an owner name written as has\046dot.example.
-// in a zone file is stored under that literal string and never matches a
-// query for has\.dot.example., which is how the wire form unpacks.
-func canonicalEscape(name string) string {
-	if !strings.ContainsRune(name, '\\') {
-		return name
-	}
-	buf := make([]byte, len(name)+1)
-	off, err := dns.PackDomainName(name, buf, 0, nil, false)
-	if err != nil {
-		return name
-	}
-	out, _, err := dns.UnpackDomainName(buf[:off], 0)
-	if err != nil {
-		return name
-	}
-	return out
 }

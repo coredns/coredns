@@ -17,7 +17,9 @@ www.target.example.com. 500 IN A 192.0.2.1
 *.foo.example.com. 500 IN CNAME bar.foo.example.com.
 self.example.com. 500 IN CNAME self.example.com.
 c.example.com. 500 IN CNAME d.example.com.
-d.example.com. 500 IN CNAME d.example.com.`
+d.example.com. 500 IN CNAME d.example.com.
+e.example.com. 500 IN CNAME \101.example.com.
+f.example.com. 500 IN DNAME \102.example.com.`
 
 func TestFileLoop(t *testing.T) {
 	name, rm, err := test.TempFile(".", loopDB)
@@ -49,6 +51,8 @@ func TestFileLoop(t *testing.T) {
 		{"self-referential CNAME", "self.example.com.", dns.RcodeServerFailure, true, nil},
 		{"CNAME chain into self-referential CNAME", "c.example.com.", dns.RcodeServerFailure, true, nil},
 		{"non-looping DNAME", "www.redirect.example.com.", dns.RcodeSuccess, true, []uint16{dns.TypeDNAME, dns.TypeCNAME, dns.TypeA}},
+		{"self-referential CNAME with escaped target", "e.example.com.", dns.RcodeServerFailure, true, nil},
+		{"self-referential DNAME with escaped target", "www.f.example.com.", dns.RcodeServerFailure, true, nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
