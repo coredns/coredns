@@ -2197,6 +2197,42 @@ func TestCacheWriteMsgNilResponse(t *testing.T) {
 	}
 }
 
+func TestCacheDoesNotModifyRequest(t *testing.T) {
+	c := New()
+	c.prefetch = 1
+	c.percentage = 50
+	now := time.Unix(1800000000, 0)
+	c.now = func() time.Time { return now }
+	served := make(chan struct{}, 4)
+	c.Next = plugin.HandlerFunc(func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+		defer func() { served <- struct{}{} }()
+		return BackendHandler().ServeDNS(ctx, w, r)
+	})
+
+	req := new(dns.Msg)
+	req.SetQuestion("example.org.", dns.TypeA)
+	req.SetEdns0(1232, true)
+	want := req.String()
+
+	for _, step := range []struct {
+		name    string
+		advance time.Duration
+	}{
+		{"miss", 0},
+		{"hit", time.Second},
+		{"prefetch", 200 * time.Second},
+	} {
+		now = now.Add(step.advance)
+		c.ServeDNS(context.TODO(), &test.ResponseWriter{}, req)
+		if step.name != "hit" {
+			<-served
+		}
+		if got := req.String(); got != want {
+			t.Fatalf("%s: request changed:\n%s\nwant:\n%s", step.name, got, want)
+		}
+	}
+}
+
 func TestKeyEmptyQuestion(t *testing.T) {
 	// A response with an empty question section must be reported as
 	// non-cacheable instead of panicking on m.Question[0]. Some plugins can
