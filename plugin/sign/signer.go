@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/coredns/coredns/plugin/file"
@@ -35,6 +36,7 @@ func (s *Signer) Sign(now time.Time) (*file.Zone, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer rd.Close()
 
 	z, err := Parse(rd, s.origin, s.dbfile)
 	if err != nil {
@@ -79,11 +81,20 @@ func (s *Signer) Sign(now time.Time) (*file.Zone, error) {
 			return nil
 		}
 
+		// The apex NS records are not kept in this tree, so NS records here mean that this name is a delegation.
+		// We are only authoritative for the DS and NSEC records at that name, anything else is glue (RFC 4035,
+		// sections 2.2 and 2.3).
+		_, delegated := zrrs[dns.TypeNS]
+
 		if e.Name() == s.origin {
 			nsec := NSEC(e.Name(), names[(ln+i)%ln], mttl, append(e.Types(), dns.TypeNS, dns.TypeSOA, dns.TypeRRSIG, dns.TypeNSEC))
 			z.Insert(nsec)
 		} else {
-			nsec := NSEC(e.Name(), names[(ln+i)%ln], mttl, append(e.Types(), dns.TypeRRSIG, dns.TypeNSEC))
+			types := e.Types()
+			if delegated {
+				types = slices.DeleteFunc(types, func(t uint16) bool { return t != dns.TypeNS && t != dns.TypeDS })
+			}
+			nsec := NSEC(e.Name(), names[(ln+i)%ln], mttl, append(types, dns.TypeRRSIG, dns.TypeNSEC))
 			z.Insert(nsec)
 		}
 
@@ -91,6 +102,9 @@ func (s *Signer) Sign(now time.Time) (*file.Zone, error) {
 			// RRSIGs are not signed and NS records are not signed because we are never authoratiative for them.
 			// The zone's apex nameservers records are not kept in this tree and are signed separately.
 			if t == dns.TypeRRSIG || t == dns.TypeNS {
+				continue
+			}
+			if delegated && t != dns.TypeDS && t != dns.TypeNSEC {
 				continue
 			}
 			for _, pair := range s.keys {

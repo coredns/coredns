@@ -2,6 +2,8 @@ package sign
 
 import (
 	"os"
+	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -157,6 +159,56 @@ func TestSignGlue(t *testing.T) {
 	sigs := e.Type(dns.TypeRRSIG)
 	if len(sigs) != 0 {
 		t.Errorf("Expected no RRSIG for %s, got %d", "ns2.bla.miek.nl.", len(sigs))
+	}
+}
+
+func TestSignGlueAtDelegation(t *testing.T) {
+	const zone = `$TTL    30M
+$ORIGIN miek.nl.
+@       IN      SOA     linode.atoom.net. miek.miek.nl. ( 1282630060 4H 1H 7D 4H )
+        IN      NS      linode.atoom.net.
+child   IN      NS      child
+        IN      A       127.0.0.1
+        IN      AAAA    ::1
+        IN      DS      34385 13 2 fc7397c77afbccb6742fcff19c7b1410d0044661e7085fc48ae1ab3d15a5f1fa
+`
+	dbfile := filepath.Join(t.TempDir(), "db.miek.nl")
+	if err := os.WriteFile(dbfile, []byte(zone), 0644); err != nil {
+		t.Fatal(err)
+	}
+	pair, err := readKeyPair("testdata/Kmiek.nl.+013+59725.key", "testdata/Kmiek.nl.+013+59725.private")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Signer{keys: []Pair{pair}, origin: "miek.nl.", dbfile: dbfile}
+	z, err := s.Sign(time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// dnssec-signzone leaves the glue unsigned and gives child.miek.nl. this NSEC: NS DS RRSIG NSEC
+	e, _ := z.Search("child.miek.nl.")
+	for _, glue := range []uint16{dns.TypeA, dns.TypeAAAA} {
+		if x := len(e.Type(glue)); x != 1 {
+			t.Errorf("Expected 1 %s record, got %d", dns.TypeToString[glue], x)
+		}
+	}
+	sigs := e.Type(dns.TypeRRSIG)
+	covered := make([]uint16, 0, len(sigs))
+	for _, sig := range sigs {
+		covered = append(covered, sig.(*dns.RRSIG).TypeCovered)
+	}
+	slices.Sort(covered)
+	if expected := []uint16{dns.TypeDS, dns.TypeNSEC}; !slices.Equal(covered, expected) {
+		t.Errorf("Expected RRSIGs for types %v, got %v", expected, covered)
+	}
+	nsec := e.Type(dns.TypeNSEC)
+	if len(nsec) != 1 {
+		t.Fatalf("Expected 1 NSEC, got %d", len(nsec))
+	}
+	expected := []uint16{dns.TypeNS, dns.TypeDS, dns.TypeRRSIG, dns.TypeNSEC}
+	if x := nsec[0].(*dns.NSEC).TypeBitMap; !slices.Equal(x, expected) {
+		t.Errorf("Expected NSEC bitmap %v, got %v", expected, x)
 	}
 }
 
