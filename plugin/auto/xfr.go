@@ -20,8 +20,13 @@ func (a Auto) Transfer(zone string, serial uint32) (<-chan []dns.RR, error) {
 
 // Notify sends notifies for all zones with secondaries configured with the transfer plugin
 func (a Auto) Notify() error {
+	return a.notify(a.Names())
+}
+
+// notify sends notifies for the zones in origins.
+func (a Auto) notify(origins []string) error {
 	var err error
-	for _, origin := range a.Names() {
+	for _, origin := range origins {
 		e := a.transfer.Notify(origin)
 		if e != nil {
 			err = e
