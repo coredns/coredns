@@ -82,6 +82,9 @@ func parseConsolidate(c *caddy.Controller) (*pattern, error) {
 	if err != nil {
 		return nil, c.Err(err.Error())
 	}
+	if p <= 0 {
+		return nil, c.Errf("consolidate period must be positive: %s", args[0])
+	}
 	if len(args[1]) > maxRegexpLen {
 		return nil, c.Errf("regex pattern too long: %d > %d", len(args[1]), maxRegexpLen)
 	}
