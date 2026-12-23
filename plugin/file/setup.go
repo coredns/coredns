@@ -81,10 +81,11 @@ func fileParseWithParser(c *caddy.Controller, parse func(io.Reader, string, stri
 	config := dnsserver.GetConfig(c)
 
 	var openErr error
-	reload := 1 * time.Minute
-	reload_by_mtime := false
 
 	for c.Next() {
+		reload := 1 * time.Minute
+		reload_by_mtime := false
+
 		// file db.file [zones...]
 		if !c.NextArg() {
 			return Zones{}, fall, c.ArgErr()
@@ -107,6 +108,7 @@ func fileParseWithParser(c *caddy.Controller, parse func(io.Reader, string, stri
 			openedFileInfo, _ = reader.Stat()
 		}
 
+		loaded := false
 		err = func() error {
 			defer reader.Close()
 
@@ -119,6 +121,7 @@ func fileParseWithParser(c *caddy.Controller, parse func(io.Reader, string, stri
 						return err
 					}
 					z[origins[i]] = zone
+					loaded = true
 				}
 				names = append(names, origins[i])
 			}
@@ -165,14 +168,16 @@ func fileParseWithParser(c *caddy.Controller, parse func(io.Reader, string, stri
 				z[origins[i]].file_mtime = openedFileInfo.ModTime()
 			}
 		}
-	}
 
-	if openErr != nil {
-		if reload == 0 {
-			// reload hasn't been set make this a fatal error
-			return Zones{}, fall, plugin.Error("file", openErr)
+		if openErr != nil && !loaded {
+			if reload == 0 {
+				// reload hasn't been set make this a fatal error
+				return Zones{}, fall, plugin.Error("file", openErr)
+			}
+			if reader == nil {
+				log.Warningf("Failed to open %q: trying again in %s", openErr, reload)
+			}
 		}
-		log.Warningf("Failed to open %q: trying again in %s", openErr, reload)
 	}
 	return Zones{Z: z, Names: names}, fall, nil
 }
