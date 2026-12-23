@@ -25,6 +25,13 @@ func setup(c *caddy.Controller) error {
 
 	rd := &ready{Addr: addr}
 
+	// A failed reload leaves entries of the new instance in the list. Drop them
+	// once, before the callbacks below append those of this instance again.
+	if c.Get(resetKey{}) == nil {
+		c.Set(resetKey{}, true)
+		c.OnRestartFailed(func() error { plugins.Reset(); return nil })
+	}
+
 	uniqAddr.Set(addr, rd.onStartup)
 	c.OnStartup(func() error { uniqAddr.Set(addr, rd.onStartup); return nil })
 	c.OnRestartFailed(func() error { uniqAddr.Set(addr, rd.onStartup); return nil })
@@ -35,7 +42,7 @@ func setup(c *caddy.Controller) error {
 	c.OnStartup(func() error {
 		for _, p := range dnsserver.GetConfig(c).Handlers() {
 			if r, ok := p.(Readiness); ok {
-				plugins.Append(r, p.Name())
+				plugins.Append(r, p.Name(), c.ServerBlockIndex)
 			}
 		}
 		return nil
@@ -43,7 +50,7 @@ func setup(c *caddy.Controller) error {
 	c.OnRestartFailed(func() error {
 		for _, p := range dnsserver.GetConfig(c).Handlers() {
 			if r, ok := p.(Readiness); ok {
-				plugins.Append(r, p.Name())
+				plugins.Append(r, p.Name(), c.ServerBlockIndex)
 			}
 		}
 		return nil
@@ -54,6 +61,8 @@ func setup(c *caddy.Controller) error {
 
 	return nil
 }
+
+type resetKey struct{}
 
 // monitorType represents the type of monitoring behavior for the readiness plugin.
 type monitorType string
