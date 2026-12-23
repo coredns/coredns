@@ -45,7 +45,22 @@ type Transferer interface {
 	// the current serial for the zone, send a single SOA record to the channel and then close it.
 	// If the serial is less (older) than the current serial for the zone, perform an AXFR fallback
 	// by proceeding as if an AXFR was requested (as above).
+	//
+	// Because serial zero means AXFR in this method, a plugin that can serve an IXFR request
+	// whose serial is zero should also implement IXFRTransferer.
 	Transfer(zone string, serial uint32) (<-chan []dns.RR, error)
+}
+
+// IXFRTransferer may be implemented by a Transferer plugin that needs to distinguish an
+// IXFR request with serial zero from an AXFR request. For IXFR requests it is called
+// instead of Transfer, with the client's serial even when that serial is zero.
+type IXFRTransferer interface {
+	// TransferIXFR returns a channel to which it writes responses to the IXFR request for
+	// zone with the given serial. If the serial is equal to or greater (newer) than the
+	// current serial for the zone, send a single SOA record to the channel and then close
+	// it. If the serial is less (older) than the current serial for the zone, perform an
+	// AXFR fallback by proceeding as if an AXFR was requested (as in Transfer).
+	TransferIXFR(zone string, serial uint32) (<-chan []dns.RR, error)
 }
 
 var (
@@ -93,8 +108,17 @@ func (t *Transfer) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Ms
 	// Get a receiving channel from the first Transferer plugin that returns one.
 	var pchan <-chan []dns.RR
 	var err error
+	ixfr := state.QType() == dns.TypeIXFR
 	for _, p := range t.Transferers {
-		pchan, err = p.Transfer(state.Name(), serial)
+		if ixfr {
+			if i, ok := p.(IXFRTransferer); ok {
+				pchan, err = i.TransferIXFR(state.Name(), serial)
+			} else {
+				pchan, err = p.Transfer(state.Name(), serial)
+			}
+		} else {
+			pchan, err = p.Transfer(state.Name(), serial)
+		}
 		if err == ErrNotAuthoritative {
 			// plugin was not authoritative for the zone, try next plugin
 			continue

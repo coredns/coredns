@@ -163,6 +163,42 @@ func TestKubernetesAXFRMultipleNSAddrs(t *testing.T) {
 	}
 }
 
+func TestKubernetesIXFRSerialZeroCurrent(t *testing.T) {
+	k := New([]string{"cluster.local."})
+	k.APIConn = zeroSerialAPIConn{}
+	k.Namespaces = map[string]struct{}{"testns": {}, "kube-system": {}}
+	k.localIPs = []net.IP{net.ParseIP("10.0.0.10")}
+
+	ch, err := k.TransferIXFR(k.Zones[0], 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotRRs []dns.RR
+	for rrs := range ch {
+		gotRRs = append(gotRRs, rrs...)
+	}
+	if len(gotRRs) != 1 || gotRRs[0].Header().Rrtype != dns.TypeSOA {
+		t.Fatalf("expected a single SOA for up-to-date IXFR with serial zero, got %d records", len(gotRRs))
+	}
+}
+
+func TestKubernetesIXFRSerialZeroFallback(t *testing.T) {
+	k := New([]string{"cluster.local."})
+	k.APIConn = &APIConnServeTest{}
+	k.Namespaces = map[string]struct{}{"testns": {}, "kube-system": {}}
+	k.localIPs = []net.IP{net.ParseIP("10.0.0.10")}
+
+	ch, err := k.TransferIXFR(k.Zones[0], 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	validateAXFR(t, ch, false)
+}
+
+type zeroSerialAPIConn struct{ APIConnServeTest }
+
+func (zeroSerialAPIConn) Modified(ModifiedMode) int64 { return 0 }
+
 func validateAXFR(t *testing.T, ch <-chan []dns.RR, multicluster bool) {
 	t.Helper()
 	xfr := []dns.RR{}
