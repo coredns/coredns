@@ -2,11 +2,10 @@
 package cidr
 
 import (
-	"math"
 	"net"
+	"slices"
 	"strings"
 
-	"github.com/apparentlymart/go-cidr/cidr"
 	"github.com/miekg/dns"
 )
 
@@ -25,7 +24,7 @@ func Split(n *net.IPNet) []string {
 		return []string{n.String()}
 	}
 
-	mask := int(math.Ceil(float64(ones)/float64(boundary))) * boundary
+	mask := (ones + boundary - 1) / boundary * boundary
 	networks := nets(n, mask)
 	cidrs := make([]string, len(networks))
 	for i := range networks {
@@ -34,20 +33,20 @@ func Split(n *net.IPNet) []string {
 	return cidrs
 }
 
-// nets return a slice of prefixes with the desired mask subnetted from original network.
+// nets returns the subnets with prefix length newPrefixLen that together make up network.
+// Split rounds newPrefixLen up to its reverse-zone boundary, so the bits that vary lie in one byte.
 func nets(network *net.IPNet, newPrefixLen int) []*net.IPNet {
-	prefixLen, _ := network.Mask.Size()
-	maxSubnets := int(math.Exp2(float64(newPrefixLen)) / math.Exp2(float64(prefixLen)))
-	nets := []*net.IPNet{{IP: network.IP, Mask: net.CIDRMask(newPrefixLen, 8*len(network.IP))}}
-
-	for i := 1; i < maxSubnets; i++ {
-		next, exceeds := cidr.NextSubnet(nets[len(nets)-1], newPrefixLen)
-		nets = append(nets, next)
-		if exceeds {
-			break
-		}
+	prefixLen, bits := network.Mask.Size()
+	mask := net.CIDRMask(newPrefixLen, bits)
+	idx, shift := (newPrefixLen-1)/8, (8-newPrefixLen%8)%8
+	// Clear host bits and match the IP length to the mask, in case network isn't from net.ParseCIDR.
+	base := network.IP.Mask(network.Mask)
+	nets := make([]*net.IPNet, 1<<(newPrefixLen-prefixLen))
+	for i := range nets {
+		ip := slices.Clone(base)
+		ip[idx] |= byte(i) << shift
+		nets[i] = &net.IPNet{IP: ip, Mask: mask}
 	}
-
 	return nets
 }
 
