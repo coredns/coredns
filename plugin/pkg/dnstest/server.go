@@ -1,6 +1,7 @@
 package dnstest
 
 import (
+	"fmt"
 	"net"
 
 	"github.com/coredns/coredns/plugin/pkg/reuseport"
@@ -17,6 +18,39 @@ type Server struct {
 	s2 *dns.Server // tcp
 }
 
+// ListenPair listens for TCP and UDP on host, on the same system-chosen port.
+// An empty host listens on all addresses.
+//
+// A port that is free for one protocol can be in use or excluded for the
+// other; Windows reserves ranges of ports per protocol. ListenPair retries
+// with new ports, and alternates which protocol picks the port.
+func ListenPair(host string) (net.Listener, net.PacketConn, error) {
+	addr := net.JoinHostPort(host, "0")
+	var err error
+	for i := range 100 {
+		var l net.Listener
+		var p net.PacketConn
+		if i%2 == 0 {
+			if l, err = reuseport.Listen("tcp", addr); err != nil {
+				continue
+			}
+			if p, err = net.ListenPacket("udp", l.Addr().String()); err == nil {
+				return l, p, nil
+			}
+			l.Close()
+		} else {
+			if p, err = net.ListenPacket("udp", addr); err != nil {
+				continue
+			}
+			if l, err = reuseport.Listen("tcp", p.LocalAddr().String()); err == nil {
+				return l, p, nil
+			}
+			p.Close()
+		}
+	}
+	return nil, nil, fmt.Errorf("no port free for both TCP and UDP: %w", err)
+}
+
 // NewServer starts and returns a new Server. The caller should call Close when
 // finished, to shut it down.
 func NewServer(f dns.HandlerFunc) *Server {
@@ -28,23 +62,10 @@ func NewServer(f dns.HandlerFunc) *Server {
 	s1 := &dns.Server{} // udp
 	s2 := &dns.Server{} // tcp
 
-	for range 5 { // 5 attempts
-		s2.Listener, _ = reuseport.Listen("tcp", ":0")
-		if s2.Listener == nil {
-			continue
-		}
-
-		s1.PacketConn, _ = net.ListenPacket("udp", s2.Listener.Addr().String())
-		if s1.PacketConn != nil {
-			break
-		}
-
-		// perhaps UPD port is in use, try again
-		s2.Listener.Close()
-		s2.Listener = nil
-	}
-	if s2.Listener == nil {
-		panic("dnstest.NewServer(): failed to create new server")
+	var err error
+	s2.Listener, s1.PacketConn, err = ListenPair("")
+	if err != nil {
+		panic("dnstest.NewServer(): failed to create new server: " + err.Error())
 	}
 
 	s1.NotifyStartedFunc = func() { close(ch1) }
@@ -71,23 +92,10 @@ func NewMultipleServer(f dns.HandlerFunc) *Server {
 		Handler: f,
 	} // tcp
 
-	for range 5 { // 5 attempts
-		s2.Listener, _ = reuseport.Listen("tcp", ":0")
-		if s2.Listener == nil {
-			continue
-		}
-
-		s1.PacketConn, _ = net.ListenPacket("udp", s2.Listener.Addr().String())
-		if s1.PacketConn != nil {
-			break
-		}
-
-		// perhaps UPD port is in use, try again
-		s2.Listener.Close()
-		s2.Listener = nil
-	}
-	if s2.Listener == nil {
-		panic("dnstest.NewServer(): failed to create new server")
+	var err error
+	s2.Listener, s1.PacketConn, err = ListenPair("")
+	if err != nil {
+		panic("dnstest.NewServer(): failed to create new server: " + err.Error())
 	}
 
 	s1.NotifyStartedFunc = func() { close(ch1) }

@@ -17,6 +17,7 @@ import (
 	"github.com/coredns/coredns/plugin"
 	_ "github.com/coredns/coredns/plugin/bind"
 	_ "github.com/coredns/coredns/plugin/forward"
+	"github.com/coredns/coredns/plugin/pkg/dnstest"
 	_ "github.com/coredns/coredns/plugin/whoami"
 
 	"github.com/miekg/dns"
@@ -270,21 +271,8 @@ func checkEmbeddedQuery(t *testing.T, instance *caddy.Instance, observer *embedd
 
 func startEmbeddingUpstream(t *testing.T) string {
 	t.Helper()
-	var listener net.Listener
-	var packet net.PacketConn
-	var err error
 	// A free TCP port may already be in use by UDP. Reserve both before serving.
-	for range 5 {
-		listener, err = net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		packet, err = net.ListenPacket("udp", listener.Addr().String())
-		if err == nil {
-			break
-		}
-		listener.Close()
-	}
+	listener, packet, err := dnstest.ListenPair("127.0.0.1")
 	if err != nil {
 		t.Fatal(err)
 	}
