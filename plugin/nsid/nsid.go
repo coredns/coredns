@@ -41,7 +41,7 @@ func (w *ResponseWriter) WriteMsg(res *dns.Msg) error {
 	if w.request != nil && res.IsEdns0() == nil {
 		if reqOpt := w.request.IsEdns0(); reqOpt != nil {
 			hasTsig := res.IsTsig() != nil
-			res.SetEdns0(max(reqOpt.UDPSize(), dns.MinMsgSize), reqOpt.Do())
+			res.SetEdns0(reqOpt.UDPSize(), reqOpt.Do())
 			if hasTsig {
 				n := len(res.Extra)
 				res.Extra[n-2], res.Extra[n-1] = res.Extra[n-1], res.Extra[n-2]

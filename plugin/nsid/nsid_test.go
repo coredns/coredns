@@ -159,20 +159,6 @@ func TestNsidPreservesEDNS0Fields(t *testing.T) {
 			wantSize: 1232,
 			wantDo:   true,
 		},
-		{
-			name:     "small UDP size clamped to MinMsgSize",
-			reqSize:  256,
-			reqDo:    false,
-			wantSize: dns.MinMsgSize,
-			wantDo:   false,
-		},
-		{
-			name:     "zero UDP size clamped to MinMsgSize",
-			reqSize:  0,
-			reqDo:    false,
-			wantSize: dns.MinMsgSize,
-			wantDo:   false,
-		},
 	}
 
 	for _, tc := range tests {
@@ -241,6 +227,39 @@ func TestNsidPreservesTrailingTSIG(t *testing.T) {
 	if resOpt == nil {
 		t.Fatalf("expected OPT record in response")
 	}
+	if resOpt.Do() {
+		t.Errorf("response DO = true, want false")
+	}
+	if len(resOpt.Option) != 1 {
+		t.Fatalf("expected 1 EDNS0 option, got %d", len(resOpt.Option))
+	}
+	nsidOpt, ok := resOpt.Option[0].(*dns.EDNS0_NSID)
+	if !ok || nsidOpt.Nsid != wantNSID {
+		t.Errorf("response NSID = %#v, want %q", resOpt.Option[0], wantNSID)
+	}
+}
+
+func TestNsidEmptyAdditional(t *testing.T) {
+	wantNSID := hex.EncodeToString([]byte("NSID"))
+	next := plugin.HandlerFunc(func(_ context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+		resp := new(dns.Msg)
+		resp.SetReply(r)
+		return dns.RcodeSuccess, w.WriteMsg(resp)
+	})
+
+	req := new(dns.Msg)
+	req.SetQuestion("example.org.", dns.TypeA)
+	req.SetEdns0(1232, false)
+	req.IsEdns0().Option = append(req.IsEdns0().Option, &dns.EDNS0_NSID{Code: dns.EDNS0NSID})
+
+	rec := dnstest.NewRecorder(&test.ResponseWriter{})
+	if _, err := (Nsid{Data: "NSID", Next: next}).ServeDNS(context.Background(), rec, req); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.Msg.Extra) != 1 || rec.Msg.IsEdns0() == nil {
+		t.Fatalf("expected only the OPT in Extra, got %v", rec.Msg.Extra)
+	}
+	resOpt := rec.Msg.IsEdns0()
 	if resOpt.Do() {
 		t.Errorf("response DO = true, want false")
 	}
