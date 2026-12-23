@@ -169,6 +169,9 @@ type Config struct {
 	// purpose of sharing single instance of each plugin among all zones in a server block.
 	firstConfigInBlock *Config
 
+	// newServerFuncs are the functions registered with [Config.OnNewServer].
+	newServerFuncs []func(*Server) error
+
 	// metaCollector references the first MetadataCollector plugin, if one exists
 	metaCollector MetadataCollector
 }

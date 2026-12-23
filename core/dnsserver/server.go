@@ -205,6 +205,22 @@ func NewServer(addr string, group []*Config) (*Server, error) {
 		log.D.Clear()
 	}
 
+	seen := make(map[*Config]struct{}, len(group))
+	for _, site := range group {
+		if site.firstConfigInBlock != nil {
+			site = site.firstConfigInBlock
+		}
+		if _, ok := seen[site]; ok {
+			continue
+		}
+		seen[site] = struct{}{}
+		for _, fn := range site.newServerFuncs {
+			if err := fn(s); err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	return s, nil
 }
 
