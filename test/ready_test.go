@@ -43,20 +43,23 @@ func TestReadySamePluginInTwoServerBlocks(t *testing.T) {
 }
 
 // TestReadyAfterFailedReload checks that a failed reload leaves no readiness
-// checks of the discarded instance behind.
+// checks of the discarded instance behind, and keeps those of the running one.
 func TestReadyAfterFailedReload(t *testing.T) {
 	readyAddr := fmt.Sprintf("127.0.0.1:%d", pickPort(t))
-	block := func(zone string) string {
+	block := func(zone, mode string) string {
 		return zone + `:0 {
 			erratic {
 				drop 0
 			}
-			ready ` + readyAddr + `
+			ready ` + readyAddr + ` {
+				monitor ` + mode + `
+			}
 		}
 		`
 	}
+	running := block("a.example.org", "continuously") + block("b.example.org", "until-ready")
 
-	i, udp, _, err := CoreDNSServerAndPorts(block("a.example.org"))
+	i, udp, _, err := CoreDNSServerAndPorts(running)
 	if err != nil {
 		t.Fatalf("Could not get CoreDNS serving instance: %s", err)
 	}
@@ -71,14 +74,20 @@ func TestReadyAfterFailedReload(t *testing.T) {
 	}
 	defer busy.Close()
 	port := busy.Addr().(*net.TCPAddr).Port
-	corefile := block("a.example.org") + block("b.example.org") + fmt.Sprintf("c.example.org:%d {\n whoami\n }\n", port)
+	corefile := running + block("c.example.org", "until-ready") + fmt.Sprintf("d.example.org:%d {\n whoami\n }\n", port)
 	if _, err := i.Restart(NewInput(corefile)); err == nil {
 		t.Fatal("Expected the reload to fail")
 	}
 
-	waitForHTTPBody(t, url, "erratic") // the running block is checked again
+	sendQueries(t, udp, "b.example.org.", 3)
+	waitForHTTPBody(t, url, "erratic") // the first block is checked again
 	sendQueries(t, udp, "a.example.org.", 3)
 	waitForHTTPBody(t, url, "OK")
+
+	sendQueries(t, udp, "b.example.org.", 2) // until-ready, not checked again
+	waitForHTTPBody(t, url, "OK")
+	sendQueries(t, udp, "a.example.org.", 2) // continuously
+	waitForHTTPBody(t, url, "erratic")
 }
 
 // TestReadyReportsOnlyItsOwnPort checks that an endpoint does not wait for the
