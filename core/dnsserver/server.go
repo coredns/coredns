@@ -463,6 +463,18 @@ func (s *Server) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg)
 	errorAndMetricsFunc(s.Addr, w, r, dns.RcodeRefused)
 }
 
+// lookupTsigSecret looks up the TSIG secret for name, falling back to its canonical form.
+func (s *Server) lookupTsigSecret(name string) (string, bool) {
+	if len(s.TsigSecret) == 0 {
+		return "", false
+	}
+	if secret, ok := s.TsigSecret[name]; ok {
+		return secret, true
+	}
+	secret, ok := s.TsigSecret[dns.CanonicalName(name)]
+	return secret, ok
+}
+
 // msgAcceptFunc returns nil when no plugin has opted into an additional opcode,
 // preserving miekg/dns's default request policy exactly.
 func (s *Server) msgAcceptFunc() dns.MsgAcceptFunc {
