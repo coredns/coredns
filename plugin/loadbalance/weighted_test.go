@@ -229,7 +229,21 @@ func TestPeriodicWeightUpdate(t *testing.T) {
 	weighted.reload = 10 * time.Millisecond
 	stopChan := make(chan bool)
 	weighted.periodicWeightUpdate(stopChan)
-	time.Sleep(20 * time.Millisecond)
+	// Wait for a reload instead of a fixed time: timers on Windows are
+	// coarse enough that two 10ms ticks can take longer than 20ms.
+	reloaded := func() bool {
+		weighted.mutex.Lock()
+		defer weighted.mutex.Unlock()
+		for dname := range testTwoDomainsWRR {
+			if _, ok := weighted.domains[dname]; !ok {
+				return false
+			}
+		}
+		return true
+	}
+	for deadline := time.Now().Add(5 * time.Second); !reloaded() && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
 	// stop periodic update
 	close(stopChan)
 	// check updated config
