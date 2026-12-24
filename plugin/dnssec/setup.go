@@ -77,6 +77,9 @@ func dnssecParse(c *caddy.Controller) ([]string, []*DNSKEY, int, bool, error) {
 				if err != nil {
 					return nil, nil, 0, false, err
 				}
+				if cacheCap <= 0 {
+					return nil, nil, 0, false, c.Errf("cache_capacity must be positive: %d", cacheCap)
+				}
 				capacity = cacheCap
 			default:
 				return nil, nil, 0, false, c.Errf("unknown property '%s'", x)
