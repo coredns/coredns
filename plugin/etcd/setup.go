@@ -143,6 +143,20 @@ func etcdParse(c *caddy.Controller) (*Etcd, error) {
 				}
 			}
 		}
+		// TTL() treats a zero bound as the default, so compare the
+		// effective bounds: a min above the max would silently win
+		// the clamp in TTL() and make the max meaningless.
+		minLeaseTTL := etc.MinLeaseTTL
+		if minLeaseTTL == 0 {
+			minLeaseTTL = defaultLeaseMinTTL
+		}
+		maxLeaseTTL := etc.MaxLeaseTTL
+		if maxLeaseTTL == 0 {
+			maxLeaseTTL = defaultLeaseMaxTTL
+		}
+		if minLeaseTTL > maxLeaseTTL {
+			return &Etcd{}, c.Errf("min-lease-ttl (%d) must not be greater than max-lease-ttl (%d)", minLeaseTTL, maxLeaseTTL)
+		}
 		client, err := newEtcdClient(endpoints, tlsConfig, username, password, syncInterval, dialTimeout)
 		if err != nil {
 			return &Etcd{}, err
