@@ -61,7 +61,9 @@ func (rw Rewrite) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg
 			}
 		}
 	}
-	if !rw.DoRevert() || len(wr.ResponseRules) == 0 {
+	// Type, class and most name rules have no response rules, but the question
+	// that they changed must be restored in the response.
+	if !rw.DoRevert() || (len(wr.ResponseRules) == 0 && r.Question[0] == wr.originalQuestion) {
 		return plugin.NextOrFailure(rw.Name(), rw.Next, ctx, w, r)
 	}
 	return rw.serveWithResponseReverter(ctx, wr, r, state)
