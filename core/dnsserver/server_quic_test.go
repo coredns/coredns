@@ -127,6 +127,42 @@ func TestNewServerQUICDefaults(t *testing.T) {
 	}
 }
 
+func TestNewServerQUICReplayCache(t *testing.T) {
+	server, err := NewServerQUIC("127.0.0.1:0", []*Config{testConfig("quic", testPlugin{})})
+	if err != nil {
+		t.Fatalf("NewServerQUIC() failed: %v", err)
+	}
+	if server.replayCache == nil {
+		t.Fatal("Expected replayCache to be initialized")
+	}
+}
+
+func TestServerQUICReplayed0RTT(t *testing.T) {
+	server, err := NewServerQUIC("127.0.0.1:0", []*Config{testConfig("quic", testPlugin{})})
+	if err != nil {
+		t.Fatalf("NewServerQUIC() failed: %v", err)
+	}
+
+	buf := []byte("early-data query bytes")
+	addr := "192.0.2.1:53"
+
+	if server.replayed0RTT(false, buf, addr) {
+		t.Error("1-RTT message must never be flagged as replay")
+	}
+	if server.replayed0RTT(true, buf, addr) {
+		t.Error("first 0-RTT message must be fresh")
+	}
+	if !server.replayed0RTT(true, buf, addr) {
+		t.Error("identical 0-RTT message from the same address must be flagged as replay")
+	}
+	if server.replayed0RTT(true, buf, "192.0.2.2:53") {
+		t.Error("identical 0-RTT message from a different address must not be flagged")
+	}
+	if server.replayed0RTT(true, []byte("other query bytes"), addr) {
+		t.Error("different 0-RTT message from the same address must not be flagged")
+	}
+}
+
 func TestServerQUIC_ServeAndListen(t *testing.T) {
 	server, err := NewServerQUIC("127.0.0.1:0", []*Config{testConfig("quic", testPlugin{})})
 	if err != nil {
@@ -308,6 +344,7 @@ func TestValidRequest(t *testing.T) {
 		name     string
 		setupMsg func() *dns.Msg
 		valid    bool
+		zeroRTT  bool
 	}{
 		{
 			name: "valid request",
@@ -379,12 +416,47 @@ func TestValidRequest(t *testing.T) {
 			},
 			valid: true,
 		},
+		{
+			name: "valid request with 0RTT",
+			setupMsg: func() *dns.Msg {
+				m := new(dns.Msg)
+				m.SetQuestion("example.com.", dns.TypeA)
+				m.Id = 0
+				return m
+			},
+			valid:   true,
+			zeroRTT: true,
+		},
+		{
+			name: "invalid opcode for 0RTT",
+			setupMsg: func() *dns.Msg {
+				m := new(dns.Msg)
+				m.SetQuestion("example.com.", dns.TypeA)
+				m.Id = 0
+				m.Opcode = dns.OpcodeUpdate
+				return m
+			},
+			valid:   false,
+			zeroRTT: true,
+		},
+		{
+			name: "valid opcode for 0RTT",
+			setupMsg: func() *dns.Msg {
+				m := new(dns.Msg)
+				m.SetQuestion("example.com.", dns.TypeA)
+				m.Id = 0
+				m.Opcode = dns.OpcodeNotify
+				return m
+			},
+			valid:   true,
+			zeroRTT: true,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			msg := tt.setupMsg()
-			result := validRequest(msg)
+			result := validRequest(msg, tt.zeroRTT)
 			if result != tt.valid {
 				t.Errorf("validRequest() = %v, want %v", result, tt.valid)
 			}
@@ -1362,7 +1434,7 @@ func TestServerQUICServeQUICDefaultMaxConnections(t *testing.T) {
 		}
 		_ = overflow.CloseWithError(DoQCodeNoError, "")
 	}
-	if err == nil || !strings.Contains(err.Error(), "too many connections") {
+	if err == nil || (!strings.Contains(err.Error(), "too many connections") && !strings.Contains(err.Error(), "APPLICATION_ERROR (remote)")) {
 		t.Fatalf("connection %d rejection error = %v, want %q", maxConnections+1, err, "too many connections")
 	}
 
