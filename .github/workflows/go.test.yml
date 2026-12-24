@@ -32,6 +32,7 @@ jobs:
           race=()
           if [ "$CGO_ENABLED" = 1 ]; then race=(-race); fi
           go test "${race[@]}" -c -o "$RUNNER_TEMP/capabilities/reuseport.test" ./plugin/pkg/reuseport
+          go test "${race[@]}" -c -o "$RUNNER_TEMP/capabilities/bind.test" ./test/capabilities
       - name: Test permitted capabilities and CoreDNS behavior
         env:
           CGO_ENABLED: ${{ matrix.cgo }}
@@ -51,15 +52,18 @@ jobs:
             setpriv --reuid=65532 --regid=65532 --clear-groups \
               --bounding-set=-all,+net_bind_service --inh-caps=-all --ambient-caps=-all \
               env COREDNS_TEST_BIND_CAPABILITY=1 /tmp/reuseport.test -test.v -test.run TestListenWith
-            python3 "$2" --binary "$1/coredns" --caps "$3" --label "$4"
-          ' sh "$RUNNER_TEMP/capabilities" "$PWD/.github/test-capabilities.py" "$caps" "cgo=$CGO_ENABLED"
+            install -m 755 "$1/coredns" /tmp/coredns
+            if [ -n "$2" ]; then setcap "$2" /tmp/coredns; fi
+            install -m 644 plugin/tls/test_cert.pem plugin/tls/test_key.pem /tmp/
+            COREDNS_CAPABILITY_BINARY=/tmp/coredns "$1/bind.test" -test.v -test.run TestBinary
+          ' sh "$RUNNER_TEMP/capabilities" "$caps"
       - name: Test container startup and DNS queries
         if: matrix.cgo == '0'
         run: |
           docker build -f Dockerfile -t coredns-capabilities "$RUNNER_TEMP/capabilities"
           docker run --rm --cap-drop=ALL coredns-capabilities -version
           docker run --rm --cap-drop=ALL coredns-capabilities -plugins
-          python3 .github/test-capabilities.py --image coredns-capabilities --label docker
+          COREDNS_CAPABILITY_IMAGE=coredns-capabilities "$RUNNER_TEMP/capabilities/bind.test" -test.v -test.run TestImage
 
   test:
     name: Test
