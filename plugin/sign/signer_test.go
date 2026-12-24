@@ -212,6 +212,37 @@ child   IN      NS      child
 	}
 }
 
+func TestResignReplacesSignedZone(t *testing.T) {
+	pair, err := readKeyPair("testdata/Kmiek.nl.+013+59725.key", "testdata/Kmiek.nl.+013+59725.private")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Signer{
+		keys:       []Pair{pair},
+		origin:     "miek.nl.",
+		dbfile:     "testdata/db.miek.nl",
+		directory:  t.TempDir(),
+		signedfile: "db.miek.nl.signed",
+	}
+	z, err := s.Sign(time.Now().UTC().Add(-2 * durationResignDays))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.write(z); err != nil {
+		t.Fatal(err)
+	}
+
+	why := s.resign()
+	if why == nil {
+		t.Fatal("Expected the old signatures to need resigning")
+	}
+	signAndLog(s, why)
+	// On Windows a file that is still open can't be replaced.
+	if why := s.resign(); why != nil {
+		t.Errorf("Expected the signed zone to be replaced, it still needs resigning: %s", why)
+	}
+}
+
 func TestSignDS(t *testing.T) {
 	input := `sign testdata/db.miek.nl_ns miek.nl {
                key file testdata/Kmiek.nl.+013+59725
