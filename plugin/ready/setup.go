@@ -17,13 +17,8 @@ func setup(c *caddy.Controller) error {
 		return plugin.Error("ready", err)
 	}
 
-	if monType == monitorTypeContinuously {
-		plugins.keepReadiness = true
-	} else {
-		plugins.keepReadiness = false
-	}
-
 	rd := &ready{Addr: addr}
+	port, continuously := portOf(addr), monType == monitorTypeContinuously
 
 	// A failed reload leaves entries of the new instance in the list. Drop them
 	// once, before the callbacks below append those of this instance again.
@@ -42,7 +37,7 @@ func setup(c *caddy.Controller) error {
 	c.OnStartup(func() error {
 		for _, p := range dnsserver.GetConfig(c).Handlers() {
 			if r, ok := p.(Readiness); ok {
-				plugins.Append(r, p.Name(), c.ServerBlockIndex)
+				plugins.Append(instance{p.Name(), c.ServerBlockIndex}, check{r, port, continuously})
 			}
 		}
 		return nil
@@ -50,7 +45,7 @@ func setup(c *caddy.Controller) error {
 	c.OnRestartFailed(func() error {
 		for _, p := range dnsserver.GetConfig(c).Handlers() {
 			if r, ok := p.(Readiness); ok {
-				plugins.Append(r, p.Name(), c.ServerBlockIndex)
+				plugins.Append(instance{p.Name(), c.ServerBlockIndex}, check{r, port, continuously})
 			}
 		}
 		return nil
@@ -63,6 +58,13 @@ func setup(c *caddy.Controller) error {
 }
 
 type resetKey struct{}
+
+// portOf returns the port of addr, which parse has validated. A server block reports
+// to the endpoint on the same port, however the host of the address is written.
+func portOf(addr string) string {
+	_, port, _ := net.SplitHostPort(addr)
+	return port
+}
 
 // monitorType represents the type of monitoring behavior for the readiness plugin.
 type monitorType string
