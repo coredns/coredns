@@ -223,6 +223,15 @@ func (z *Zone) Lookup(ctx context.Context, state request.Request, qname string) 
 			if do {
 				nsec := typeFromElem(wildElem, dns.TypeNSEC, do)
 				ret = append(ret, nsec...)
+
+				// An NSEC is needed to say qname itself does not exist (RFC 4035, section 3.1.3.4).
+				if deny, found := tr.Prev(qname); found {
+					deny = z.nsecOwner(tr, deny)
+					if deny.Name() != wildElem.Name() {
+						nsec := typeFromElem(deny, dns.TypeNSEC, do)
+						ret = append(ret, nsec...)
+					}
+				}
 			}
 			return nil, ret, nil, NoData
 		}
