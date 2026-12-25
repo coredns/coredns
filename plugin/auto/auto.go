@@ -84,6 +84,8 @@ func (a Auto) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (i
 		m.Rcode = dns.RcodeNameError
 	case file.Delegation:
 		m.Authoritative = false
+	case file.YXDomain:
+		m.Rcode = dns.RcodeYXDomain
 	case file.ServerFailure:
 		// If the result is SERVFAIL and the answer is non-empty, then the SERVFAIL came from an
 		// external CNAME lookup and the answer contains the CNAME with no target record. We should

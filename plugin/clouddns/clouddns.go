@@ -146,6 +146,8 @@ func (h *CloudDNS) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Ms
 		m.Rcode = dns.RcodeNameError
 	case file.Delegation:
 		m.Authoritative = false
+	case file.YXDomain:
+		m.Rcode = dns.RcodeYXDomain
 	case file.ServerFailure:
 		return dns.RcodeServerFailure, nil
 	}
