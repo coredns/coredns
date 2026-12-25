@@ -203,7 +203,7 @@ func (r *Request) SizeAndDo(m *dns.Msg) bool {
 		mo.Hdr.Rrtype = dns.TypeOPT
 		mo.SetVersion(0)
 		mo.SetUDPSize(o.UDPSize())
-		mo.Hdr.Ttl &= 0xff00 // clear flags
+		mo.Hdr.Ttl &= 0xffff0000 // clear flags
 
 		// Assume if the message m has options set, they are OK and represent what an upstream can do.
 
@@ -217,7 +217,7 @@ func (r *Request) SizeAndDo(m *dns.Msg) bool {
 	o.Hdr.Name = "."
 	o.Hdr.Rrtype = dns.TypeOPT
 	o.SetVersion(0)
-	o.Hdr.Ttl &= 0xff00 // clear flags
+	o.Hdr.Ttl &= 0xffff0000 // clear flags
 
 	if len(o.Option) > 0 {
 		o.Option = supportedOptions(o.Option)
