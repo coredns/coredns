@@ -6,7 +6,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/coredns/caddy"
 	"github.com/coredns/coredns/core/dnsserver"
@@ -20,6 +24,7 @@ import (
 	"github.com/miekg/dns"
 	"github.com/opentracing/opentracing-go"
 	openTracingMock "github.com/opentracing/opentracing-go/mocktracer"
+	"github.com/openzipkin/zipkin-go/model"
 )
 
 func TestStartup(t *testing.T) {
@@ -44,6 +49,99 @@ func TestStartup(t *testing.T) {
 	if m.Tracer() == nil {
 		t.Errorf("Error, no tracer created")
 	}
+}
+
+type countingReporter struct {
+	sent, closed atomic.Int32
+}
+
+func (r *countingReporter) Send(model.SpanModel) { r.sent.Add(1) }
+func (r *countingReporter) Close() error         { r.closed.Add(1); return nil }
+
+func TestClosableReporterDropsSpansAfterCloseAndClosesOnce(t *testing.T) {
+	inner := &countingReporter{}
+	r := &closableReporter{Reporter: inner}
+
+	// Spans that finish while the reporter is being closed, then after it is
+	// closed, and a second Close.
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 100 {
+				r.Send(model.SpanModel{})
+			}
+		})
+	}
+	if err := r.Close(); err != nil {
+		t.Fatalf("Close: %s", err)
+	}
+	wg.Wait()
+	sent := inner.sent.Load()
+	r.Send(model.SpanModel{})
+	if err := r.Close(); err != nil {
+		t.Fatalf("Second Close: %s", err)
+	}
+
+	if got := inner.sent.Load(); got != sent {
+		t.Errorf("A span sent after Close reached the Zipkin reporter (%d spans, want %d)", got, sent)
+	}
+	if got := inner.closed.Load(); got != 1 {
+		t.Errorf("Close reached the Zipkin reporter %d times, want 1", got)
+	}
+}
+
+func TestOnShutdownClosesZipkinReporterOnlyAfterReload(t *testing.T) {
+	// The old server of a reload waits up to 5s for its queries before
+	// OnShutdown runs; the reporter has to outlive that by as much again.
+	const delay = 5 * time.Second
+	tests := []struct {
+		name       string
+		hooks      func(*trace)
+		wantClosed int32
+	}{
+		{"reload", func(tr *trace) { tr.OnRestart() }, 1},
+		{"final shutdown", func(*trace) {}, 0},
+		{"failed reload", func(tr *trace) { tr.OnRestart(); tr.OnRestartFailed() }, 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				inner := &countingReporter{}
+				tr := &trace{zipkinReporter: &closableReporter{Reporter: inner}}
+				tc.hooks(tr)
+				if err := tr.OnShutdown(); err != nil {
+					t.Fatal(err)
+				}
+
+				time.Sleep(delay - time.Nanosecond)
+				synctest.Wait()
+				if got := inner.closed.Load(); got != 0 {
+					t.Fatalf("The Zipkin reporter was closed before %s (%d times)", delay, got)
+				}
+				time.Sleep(time.Nanosecond)
+				synctest.Wait()
+				if got := inner.closed.Load(); got != tc.wantClosed {
+					t.Fatalf("The Zipkin reporter was closed %d times at %s, want %d", got, delay, tc.wantClosed)
+				}
+				time.Sleep(time.Hour)
+				synctest.Wait()
+				if got := inner.closed.Load(); got != tc.wantClosed {
+					t.Errorf("The Zipkin reporter was closed %d times, want %d", got, tc.wantClosed)
+				}
+			})
+		})
+	}
+
+	// trace datadog has no Zipkin reporter: a reload must not touch it.
+	synctest.Test(t, func(t *testing.T) {
+		tr := &trace{}
+		tr.OnRestart()
+		if err := tr.OnShutdown(); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Hour)
+		synctest.Wait()
+	})
 }
 
 func TestTrace(t *testing.T) {

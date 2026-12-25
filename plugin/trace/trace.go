@@ -27,12 +27,19 @@ import (
 	otlog "github.com/opentracing/opentracing-go/log"
 	zipkinot "github.com/openzipkin-contrib/zipkin-go-opentracing"
 	"github.com/openzipkin/zipkin-go"
+	"github.com/openzipkin/zipkin-go/model"
+	zipkinreporter "github.com/openzipkin/zipkin-go/reporter"
 	zipkinhttp "github.com/openzipkin/zipkin-go/reporter/http"
 )
 
 const (
 	defaultTopLevelSpanName = "servedns"
 	metaTraceIdKey          = "trace/traceid"
+	// OnShutdown runs after the old server of a reload has waited up to 5s for
+	// its queries. The Zipkin reporter of the old instance is closed this long
+	// after OnShutdown, so the queries that outlive that wait can still send
+	// their spans.
+	zipkinCloseDelay = 5 * time.Second
 )
 
 var log = clog.NewWithPlugin("trace")
@@ -69,6 +76,8 @@ type trace struct {
 	Endpoint               string
 	EndpointType           string
 	zipkinTracer           ot.Tracer
+	zipkinReporter         zipkinreporter.Reporter
+	reloading              atomic.Bool
 	serviceEndpoint        string
 	serviceName            string
 	clientServer           bool
@@ -109,12 +118,60 @@ func (t *trace) OnStartup() error {
 	return err
 }
 
+// OnRestart marks a reload: OnShutdown then closes the Zipkin reporter.
+func (t *trace) OnRestart() error {
+	t.reloading.Store(true)
+	return nil
+}
+
+// OnRestartFailed clears the mark when the reload fails.
+func (t *trace) OnRestartFailed() error {
+	t.reloading.Store(false)
+	return nil
+}
+
 // OnShutdown cleans up the tracer
 func (t *trace) OnShutdown() error {
 	if t.EndpointType == "datadog" {
 		tracer.Stop()
 	}
+	// After a successful reload, close the Zipkin reporter of the old instance;
+	// it would keep running forever. On the final shutdown it keeps running, so
+	// the spans of the queries answered during the lameduck period of the health
+	// plugin are still sent.
+	if t.reloading.Load() && t.zipkinReporter != nil {
+		time.AfterFunc(zipkinCloseDelay, func() { _ = t.zipkinReporter.Close() })
+	}
 	return nil
+}
+
+// closableReporter drops the spans that finish after Close and ignores a second
+// Close. The Zipkin HTTP reporter blocks forever in Send once it is closed, and
+// panics if it is closed twice; caddy can run OnShutdown twice when a shutdown
+// signal arrives during a reload.
+type closableReporter struct {
+	zipkinreporter.Reporter
+	mu     sync.RWMutex
+	closed bool
+}
+
+func (r *closableReporter) Send(s model.SpanModel) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if !r.closed {
+		r.Reporter.Send(s)
+	}
+}
+
+func (r *closableReporter) Close() error {
+	r.mu.Lock()
+	closed := r.closed
+	r.closed = true
+	r.mu.Unlock()
+	if closed {
+		return nil
+	}
+	return r.Reporter.Close()
 }
 
 func (t *trace) setupZipkin() error {
@@ -129,7 +186,7 @@ func (t *trace) setupZipkin() error {
 	if t.zipkinMaxBatchInterval != 0 {
 		opts = append(opts, zipkinhttp.BatchInterval(t.zipkinMaxBatchInterval))
 	}
-	reporter := zipkinhttp.NewReporter(t.Endpoint, opts...)
+	reporter := &closableReporter{Reporter: zipkinhttp.NewReporter(t.Endpoint, opts...)}
 	recorder, err := zipkin.NewEndpoint(t.serviceName, t.serviceEndpoint)
 	if err != nil {
 		return fmt.Errorf("build Zipkin endpoint error: %w", err)
@@ -143,6 +200,7 @@ func (t *trace) setupZipkin() error {
 		return err
 	}
 	t.zipkinTracer = zipkinot.Wrap(tracer)
+	t.zipkinReporter = reporter
 
 	t.tagSet = tagByProvider["default"]
 	return err
