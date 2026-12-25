@@ -133,6 +133,18 @@ func (t *Transfer) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Ms
 		}
 		if x, ok := records[0].(*dns.SOA); ok && soa == nil {
 			soa = x
+			if state.QType() == dns.TypeIXFR && serial == 0 && x.Serial == 0 {
+				go func() {
+					for range pchan {
+					}
+				}()
+				ch <- &dns.Envelope{RR: []dns.RR{x}}
+				close(ch)
+				if err := <-errCh; err != nil {
+					return dns.RcodeServerFailure, err
+				}
+				return 0, nil
+			}
 		}
 		for _, rr := range records {
 			rrLen := dns.Len(rr)
