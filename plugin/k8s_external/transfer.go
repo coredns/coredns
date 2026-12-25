@@ -57,15 +57,17 @@ func (e *External) Transfer(zone string, serial uint32) (<-chan []dns.RR, error)
 			name := msg.Domain(svcs[i].Key)
 
 			if svcs[i].TargetStrip == 0 {
-				// Add Service A/AAAA records
+				// Add Service A/AAAA records; e.a already emits the CNAME when Host is not an IP.
 				s := request.Request{Req: &dns.Msg{Question: []dns.Question{{Name: name}}}}
 				as, _ := e.a(ctx, []msg.Service{svcs[i]}, s)
 				if len(as) > 0 {
 					ch <- as
 				}
-				aaaas, _ := e.aaaa(ctx, []msg.Service{svcs[i]}, s)
-				if len(aaaas) > 0 {
-					ch <- aaaas
+				if what, _ := svcs[i].HostType(); what != dns.TypeCNAME {
+					aaaas, _ := e.aaaa(ctx, []msg.Service{svcs[i]}, s)
+					if len(aaaas) > 0 {
+						ch <- aaaas
+					}
 				}
 				// Add bare SRV record, ensuring uniqueness
 				recs, _ := e.srv(ctx, []msg.Service{svcs[i]}, s)
@@ -101,11 +103,10 @@ func (e *External) Transfer(zone string, serial uint32) (<-chan []dns.RR, error)
 				if len(aaaas) > 0 {
 					ch <- aaaas
 				}
-				// Add bare SRV record, ensuring uniqueness
+				// Add bare SRV records
 				recs, _ := e.srv(ctx, svcs, s)
-				ch <- recs
-				for _, srv := range recs {
-					ch <- []dns.RR{srv}
+				if len(recs) > 0 {
+					ch <- recs
 				}
 
 				for i := range svcs {
@@ -120,11 +121,10 @@ func (e *External) Transfer(zone string, serial uint32) (<-chan []dns.RR, error)
 					if len(aaaas) > 0 {
 						ch <- aaaas
 					}
-					// Add bare SRV record, ensuring uniqueness
+					// Add bare SRV records
 					recs, _ := e.srv(ctx, []msg.Service{svcs[i]}, s)
-					ch <- recs
-					for _, srv := range recs {
-						ch <- []dns.RR{srv}
+					if len(recs) > 0 {
+						ch <- recs
 					}
 				}
 

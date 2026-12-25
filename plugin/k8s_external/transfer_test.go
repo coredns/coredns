@@ -145,3 +145,48 @@ func difference(testRRs []dns.RR, gotRRs []dns.RR) []dns.RR {
 	}
 	return foundRRs
 }
+
+func TestTransferAXFRNoDuplicateRecords(t *testing.T) {
+	k := kubernetes.New([]string{"cluster.local."})
+	k.Namespaces = map[string]struct{}{"testns": {}}
+	k.APIConn = &external{}
+
+	e := New()
+	e.headless = true
+	e.Zones = []string{"example.com."}
+	e.externalFunc = k.External
+	e.externalAddrFunc = externalAddress
+	e.externalSerialFunc = externalSerial
+	e.externalServicesFunc = k.ExternalServices
+
+	ch, err := e.Transfer("example.com.", 0)
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+
+	seen := make(map[string]int)
+	var records []dns.RR
+	for rrs := range ch {
+		for _, rr := range rrs {
+			records = append(records, rr)
+			seen[rr.String()]++
+		}
+	}
+
+	if len(records) < 2 {
+		t.Fatalf("Expected opening and closing SOA records, got %d records", len(records))
+	}
+	soaStr := records[0].String()
+	if records[0].Header().Rrtype != dns.TypeSOA || records[len(records)-1].String() != soaStr {
+		t.Fatalf("Expected matching opening and closing SOA records, got %q and %q", records[0].String(), records[len(records)-1].String())
+	}
+	for rr, count := range seen {
+		want := 1
+		if rr == soaStr {
+			want = 2
+		}
+		if count != want {
+			t.Errorf("Record %q appeared %d times in AXFR, want %d", rr, count, want)
+		}
+	}
+}
