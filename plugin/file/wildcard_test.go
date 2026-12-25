@@ -204,6 +204,11 @@ var apexWildcardTestCases = []test.Case{
 		Answer: []dns.RR{test.A(`bar.example.org. 3600	IN	A 127.0.0.53`)},
 		Ns:     []dns.RR{test.NS(`example.org. 3600 IN NS b.iana-servers.net.`)},
 	},
+	{
+		// Only SOA and NS are at the apex, so no name in the tree sorts before "!".
+		Qname: "!.example.org.", Qtype: dns.TypeAAAA, Do: true,
+		Ns: []dns.RR{test.SOA(`example.org. 3600 IN SOA sns.dns.icann.org. noc.dns.icann.org. 2015082541 7200 3600 1209600 3600`)},
+	},
 }
 
 func TestLookupApexWildcard(t *testing.T) {
