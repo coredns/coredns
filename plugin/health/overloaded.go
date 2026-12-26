@@ -2,6 +2,7 @@ package health
 
 import (
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"time"
@@ -26,6 +27,7 @@ func (h *health) overloaded(ctx context.Context) {
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
 	}
+	defer bypassProxy.CloseIdleConnections()
 	timeout := 3 * time.Second
 	client := http.Client{
 		Timeout:   timeout,
@@ -51,6 +53,7 @@ func (h *health) overloaded(ctx context.Context) {
 				log.Warningf("Local health request to %q failed: %s", req.URL.String(), err)
 				continue
 			}
+			_, _ = io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()
 			elapsed := time.Since(start)
 			healthDuration.Observe(elapsed.Seconds())

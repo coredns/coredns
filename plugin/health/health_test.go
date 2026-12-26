@@ -45,3 +45,38 @@ func TestHealthLameduck(t *testing.T) {
 
 	h.OnFinalShutdown()
 }
+
+func TestHealthURI(t *testing.T) {
+	tests := []struct {
+		addr     string
+		wantHost string
+	}{
+		{addr: ":0", wantHost: "localhost"},
+		{addr: "127.0.0.1:0", wantHost: "127.0.0.1"},
+	}
+
+	for _, tc := range tests {
+		h := &health{Addr: tc.addr}
+		if err := h.OnStartup(); err != nil {
+			t.Fatalf("OnStartup(%q) failed: %v", tc.addr, err)
+		}
+		defer h.OnFinalShutdown()
+
+		if got := h.healthURI.Hostname(); got != tc.wantHost {
+			t.Errorf("Addr %q: hostname = %q, want %q", tc.addr, got, tc.wantHost)
+		}
+		if port := h.healthURI.Port(); port == "" || port == "0" {
+			t.Errorf("Addr %q: invalid port %q in healthURI %q", tc.addr, port, h.healthURI.String())
+		}
+
+		resp, err := http.Get(h.healthURI.String())
+		if err != nil {
+			t.Fatalf("GET %s failed: %v", h.healthURI.String(), err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("GET %s status = %d, want 200", h.healthURI.String(), resp.StatusCode)
+		}
+	}
+}
