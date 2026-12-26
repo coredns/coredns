@@ -172,6 +172,9 @@ func (n Name) Equal(name string) bool {
 	return cmp == 0
 }
 
+// MaxNameLength is the maximum uncompressed length of domain name on wire in octets.
+const MaxNameLength = 255
+
 // WireLength calculates uncompressed length of name on wire.
 //
 // Quirks:
@@ -280,12 +283,9 @@ func SplitHostPort(s string) (hosts []string, port string, err error) {
 		}
 	}
 
-	// TODO(miek): this should take escaping into account.
-	if len(s) > 255 {
-		return nil, "", fmt.Errorf("specified zone is too long: %d > 255", len(s))
-	}
-
-	if _, ok := dns.IsDomainName(s); !ok {
+	_, ok := dns.IsDomainName(s)
+	ok = ok && Name(s).WireLength() <= MaxNameLength
+	if !ok {
 		return nil, "", fmt.Errorf("zone is not a valid domain name: %s", s)
 	}
 
