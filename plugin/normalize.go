@@ -347,40 +347,36 @@ func nextNormalmizedByte(s string, off, last int) (string, int) {
 // Returns -1 if s is empty.
 func stripTrailingBackslash(s string) (last int) {
 	last = len(s) - 1
-	for last >= 0 && s[last] == '\\' {
-		last--
+	off := last
+	for off >= 0 && s[off] == '\\' {
+		off--
 	}
-	if (len(s)-last)%2 == 0 { // `...\` vs `...\\`
-		return len(s) - 2
-	}
-	return len(s) - 1
+	return last - (last-off)%2 // `...\` vs `...\\`
 }
 
 // prevDot finds label-separator dot in [0, last].
 func prevDot(s string, last int) (dot, first int) {
-	for last >= 0 {
+	for ; last >= 0; last-- {
 		if s[last] != '.' {
-			last--
 			continue
 		}
-		off1 := last - 1
-		for off1 >= 0 && s[off1] == '\\' {
-			off1--
+		off := last - 1
+		for off >= 0 && s[off] == '\\' {
+			off--
 		}
-		if (last-off1)%2 != 0 { // `a\.example` vs `a\\.example`
+		if (last-off)%2 != 0 { // `a\.example` vs `a\\.example`
 			break
 		}
-		last = off1
 	}
 	return last, last + 1
 }
 
 // nextEscapedByte implements \DDD-aware and escape-aware advancement.
-func nextEscapedByte(s string, off, last int) (byte, int) {
-	if off+2 <= last {
-		d0, d1, d2 := s[off]-'0', s[off+1]-'0', s[off+2]-'0'
-		if d0 < 10 && d1 < 10 && d2 < 10 {
-			return d0*100 + d1*10 + d2, off + 3
+func nextEscapedByte(s string, off, last int) (c byte, next int) {
+	for next = off; next <= last && s[next]-'0' < 10; {
+		c = c*10 + s[next] - '0'
+		if next++; next == off+3 { // \DDD
+			return c, next
 		}
 	}
 	return s[off], off + 1
