@@ -172,6 +172,53 @@ func (n Name) Equal(name string) bool {
 	return cmp == 0
 }
 
+// MaxNameLength is the maximum uncompressed length of domain name on wire in octets.
+const MaxNameLength = 255
+
+// WireLength calculates uncompressed length of name on wire.
+//
+//	Name(`example.org.`).WireLength() == 13
+//	Name(`example.org`).WireLength() == 12
+func (n Name) WireLength() (length int, err error) {
+	var (
+		s    = string(n)
+		last = stripTrailingBackslash(s)
+	)
+	if last < 0 { // ""
+		return 0, nil
+	}
+	if last == 0 && s[last] == '.' { // "."
+		return 1, nil
+	}
+	var (
+		prevLength = 0
+		dot        = -1
+	)
+	for off := 0; off <= last; {
+		switch s[off] {
+		case '\\':
+			_, off = nextEscapedByte(s, off+1, last)
+		case '.':
+			d := length - prevLength
+			if d == 0 { // ".test." / "test.."
+				return len(s), dns.ErrRdata
+			}
+			if d > 63 { // RFC 1034, Section 3.1
+				return len(s), dns.ErrRdata
+			}
+			prevLength, dot = length+1, off
+			off++
+		default:
+			off++
+		}
+		length++
+	}
+	if dot != last && length-prevLength > 63 { // "a.test" / "test\\."
+		return len(s), dns.ErrRdata
+	}
+	return length + 1, nil // +1 accounts for either root label or last label length
+}
+
 type (
 	// Host represents a host from the Corefile, may contain port.
 	Host string

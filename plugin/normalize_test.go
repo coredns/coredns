@@ -1,11 +1,14 @@
 package plugin
 
 import (
+	"errors"
 	"reflect"
 	"slices"
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/miekg/dns"
 )
 
 var matchTestCases = []struct {
@@ -533,6 +536,85 @@ func TestOriginsFromArgsOrServerBlock(t *testing.T) {
 			got := OriginsFromArgsOrServerBlock(tt.args, tt.serverblock)
 			if !reflect.DeepEqual(got, tt.expected) {
 				t.Fatalf("%s: expected %q, got %q", tt.name, tt.expected, got)
+			}
+		})
+	}
+}
+
+func TestNameWireLength(t *testing.T) {
+	var (
+		label63 = strings.Repeat("a", 63)
+		label64 = strings.Repeat("a", 64)
+	)
+	tests := []struct {
+		name string
+		want int
+		err  error
+	}{
+		{name: "", want: 0},
+		{name: ".", want: 1},
+		{name: "a.", want: 3},
+		{name: "a.b.", want: 5},
+		{name: "example.org.", want: 13},
+		{name: "a.example.org.", want: 15},
+		{name: "www.example.org.", want: 17},
+		{name: "café.org.", want: 11},
+
+		{name: label63 + ".", want: 65},
+		{name: "www." + label63 + ".org.", want: 73},
+		{name: strings.Repeat(`\195`, 63) + ".", want: 65},
+
+		{name: strings.Repeat(label63+".", 4), want: 257},
+
+		{name: `\065bc.`, want: 5},
+		{name: `\000.`, want: 3},
+		{name: `ex\ample.org.`, want: 13},
+		{name: `a\06b.`, want: 6},
+		{name: `foo\..org.`, want: 10},
+		{name: `foo\046.org.`, want: 10},
+		{name: `\..`, want: 3},
+		{name: `\046.`, want: 3},
+		{name: `a\\b.`, want: 5},
+		{name: `foo\\.`, want: 6},
+		{name: `.\`, want: 1},
+		{name: `org.\`, want: 5},
+
+		{name: "org", want: 4},
+		{name: "example.org", want: 12},
+		{name: label63, want: 64},
+		{name: "www." + label63, want: 68},
+		{name: strings.Repeat(`\195`, 63), want: 64},
+		{name: `\.`, want: 2},
+		{name: `org\.`, want: 5},
+		{name: `org\\\.`, want: 6},
+		{name: `\`, want: 0},
+		{name: `\\`, want: 2},
+		{name: `org.\\`, want: 6},
+
+		{name: "..", err: dns.ErrRdata},
+		{name: "...", err: dns.ErrRdata},
+		{name: ".org", err: dns.ErrRdata},
+		{name: ".org.", err: dns.ErrRdata},
+		{name: "org..", err: dns.ErrRdata},
+		{name: "a..org.", err: dns.ErrRdata},
+		{name: `foo\...`, err: dns.ErrRdata},
+
+		{name: label64, err: dns.ErrRdata},
+		{name: "www." + label64, err: dns.ErrRdata},
+		{name: label64 + ".", err: dns.ErrRdata},
+		{name: label64 + ".org.", err: dns.ErrRdata},
+		{name: "www." + label64 + ".org.", err: dns.ErrRdata},
+		{name: "www." + label64 + ".", err: dns.ErrRdata},
+		{name: strings.Repeat(`\195`, 64) + ".", err: dns.ErrRdata},
+		{name: label63 + `\..`, err: dns.ErrRdata},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := Name(tc.name).WireLength()
+			if !errors.Is(err, tc.err) {
+				t.Errorf("WireLength(%q) = %v, want %v", tc.name, err, tc.err)
+			} else if err == nil && got != tc.want {
+				t.Errorf("WireLength(%q) = %d, want %d", tc.name, got, tc.want)
 			}
 		})
 	}
