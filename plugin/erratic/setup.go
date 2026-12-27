@@ -78,6 +78,9 @@ func parseErratic(c *caddy.Controller) (*Erratic, error) {
 					if err != nil {
 						return nil, err
 					}
+					if duration < 0 {
+						return nil, fmt.Errorf("illegal duration value given %q", args[1])
+					}
 					e.duration = duration
 				}
 			case "truncate":

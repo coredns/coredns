@@ -97,6 +97,9 @@ func TestParseErratic(t *testing.T) {
 			delay -1
 		}`, true, 0, 0, 0},
 		{`erratic {
+			delay 3 -1ms
+		}`, true, 0, 0, 0},
+		{`erratic {
 			delay 1 2 4
 		}`, true, 0, 0, 0},
 		{`erratic {
