@@ -234,9 +234,13 @@ func doTestCNameTargetTests(t *testing.T, rules []Rule) {
 }
 
 // msgUpstream answers every lookup with the same message.
-type msgUpstream struct{ msg *dns.Msg }
+type msgUpstream struct {
+	msg   *dns.Msg
+	calls int
+}
 
-func (u msgUpstream) Lookup(_ context.Context, _ request.Request, _ string, _ uint16) (*dns.Msg, error) {
+func (u *msgUpstream) Lookup(_ context.Context, _ request.Request, _ string, _ uint16) (*dns.Msg, error) {
+	u.calls++
 	return u.msg, nil
 }
 
@@ -296,6 +300,18 @@ func TestCNAMETargetRewriteRcode(t *testing.T) {
 			dns.Msg{MsgHdr: dns.MsgHdr{Rcode: dns.RcodeServerFailure}},
 			dns.RcodeSuccess, nil,
 		},
+		{
+			"signed CNAME query, new target is another alias", dns.TypeCNAME,
+			dns.Msg{
+				Answer: []dns.RR{test.RRSIG("app.example.org. 5 IN RRSIG CNAME 8 3 5 20300101000000 20260101000000 1 example.org. AAAA")},
+				Ns:     oldSOA,
+			},
+			dns.Msg{
+				MsgHdr: dns.MsgHdr{Truncated: true},
+				Answer: []dns.RR{test.CNAME("new.example.net. 5 IN CNAME next.example.net.")},
+			},
+			dns.RcodeSuccess, oldSOA,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -303,7 +319,8 @@ func TestCNAMETargetRewriteRcode(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			rule.(*cnameTargetRule).Upstream = msgUpstream{&tc.new}
+			upstream := &msgUpstream{msg: &tc.new}
+			rule.(*cnameTargetRule).Upstream = upstream
 
 			rw := Rewrite{
 				Next: plugin.HandlerFunc(func(_ context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
@@ -327,7 +344,17 @@ func TestCNAMETargetRewriteRcode(t *testing.T) {
 			if rec.Msg.Rcode != tc.expected {
 				t.Errorf("Expected rcode %s, got %s", dns.RcodeToString[tc.expected], dns.RcodeToString[rec.Msg.Rcode])
 			}
-			answer := append([]dns.RR{test.CNAME("app.example.org. 5 IN CNAME new.example.net.")}, tc.new.Answer...)
+			answer := []dns.RR{test.CNAME("app.example.org. 5 IN CNAME new.example.net.")}
+			if tc.qtype == dns.TypeCNAME {
+				if upstream.calls != 0 {
+					t.Errorf("direct CNAME query made %d target lookups, want 0", upstream.calls)
+				}
+				if rec.Msg.Truncated != tc.old.Truncated {
+					t.Errorf("direct CNAME query changed TC to %v", rec.Msg.Truncated)
+				}
+			} else {
+				answer = append(answer, tc.new.Answer...)
+			}
 			if !reflect.DeepEqual(rec.Msg.Answer, answer) {
 				t.Errorf("Expected answer %v, got %v", answer, rec.Msg.Answer)
 			}

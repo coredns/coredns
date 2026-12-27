@@ -88,6 +88,17 @@ func (r *cnameTargetRuleWithReqState) RewriteResponse(res *dns.Msg, rr dns.RR) {
 		return
 	}
 
+	// A direct CNAME query asks for the alias itself (RFC 1034 section 5.2.2).
+	// Rewrite it without resolving the target or changing the response flags.
+	if r.state.Req.Question[0].Qtype == dns.TypeCNAME {
+		if cname.Target != toTarget {
+			cname.Target = toTarget
+			// Drop the signature of the original CNAME, it does not match the new target.
+			res.Answer = []dns.RR{cname}
+		}
+		return
+	}
+
 	// Limit internal lookups that re-enter the server.
 	loop, _ := r.ctx.Value(dnsserver.LoopKey{}).(int)
 	if loop > maxCNAMERewriteDepth {
@@ -130,11 +141,6 @@ func (r *cnameTargetRuleWithReqState) RewriteResponse(res *dns.Msg, rr dns.RR) {
 	// if not propagated, the truncated response might get cached,
 	// and it will be impossible to resolve the full response
 	res.Truncated = upRes.Truncated
-
-	// For a CNAME query the CNAME is the whole answer, whatever its target resolves to.
-	if r.state.Req.Question[0].Qtype == dns.TypeCNAME {
-		return
-	}
 
 	// The rcode and authority section describe the end of the chain (RFC 6604 section 3), which
 	// is now the new target. As in the file plugin, any other rcode (REFUSED for a zone not
