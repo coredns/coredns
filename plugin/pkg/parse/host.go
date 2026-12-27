@@ -49,12 +49,17 @@ func HostPortOrFile(s ...string) ([]string, error) {
 			host = strings.Trim(host, "[]")
 			hostNoZone := stripZone(host)
 			if net.ParseIP(hostNoZone) == nil {
-				ss, err := tryFile(host)
-				if err == nil {
-					servers = append(servers, ss...)
-					continue
+				// Only treat an unscoped argument as a filename: an explicit
+				// transport scheme must not silently downgrade to plaintext DNS.
+				if host == h {
+					ss, err := tryFile(host)
+					if err == nil {
+						servers = append(servers, ss...)
+						continue
+					}
+					return servers, fmt.Errorf("not an IP address or file %q: %w", host, err)
 				}
-				return servers, fmt.Errorf("not an IP address or file %q: %w", host, err)
+				return servers, fmt.Errorf("not an IP address or file %q", h)
 			}
 			var ss string
 			switch trans {
@@ -74,12 +79,15 @@ func HostPortOrFile(s ...string) ([]string, error) {
 		}
 
 		if net.ParseIP(stripZone(addr)) == nil {
-			ss, err := tryFile(host)
-			if err == nil {
-				servers = append(servers, ss...)
-				continue
+			if host == h {
+				ss, err := tryFile(host)
+				if err == nil {
+					servers = append(servers, ss...)
+					continue
+				}
+				return servers, fmt.Errorf("not an IP address or file %q: %w", host, err)
 			}
-			return servers, fmt.Errorf("not an IP address or file %q: %w", host, err)
+			return servers, fmt.Errorf("not an IP address or file %q", h)
 		}
 		servers = append(servers, h)
 	}

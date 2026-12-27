@@ -91,6 +91,28 @@ func TestHostPortOrFile(t *testing.T) {
 	}
 }
 
+func TestHostPortOrFileExplicitSchemeDoesNotFallBackToFile(t *testing.T) {
+	file := t.TempDir() + "/resolv.conf"
+	if err := os.WriteFile(file, []byte("nameserver 127.0.0.1\n"), 0600); err != nil {
+		t.Fatalf("Failed to write resolv.conf: %v", err)
+	}
+
+	for _, scheme := range []string{"dns", "tls", "https", "quic", "grpc"} {
+		got, err := HostPortOrFile(scheme + "://" + file)
+		if err == nil {
+			t.Errorf("HostPortOrFile(%q) = %q, want error for explicit scheme with file", scheme+"://"+file, got)
+		}
+	}
+
+	got, err := HostPortOrFile("tls://8.8.8.8")
+	if err != nil {
+		t.Fatalf("HostPortOrFile(tls://8.8.8.8) returned error: %v", err)
+	}
+	if len(got) != 1 || got[0] != "tls://8.8.8.8:853" {
+		t.Errorf("HostPortOrFile(tls://8.8.8.8) = %q, want [tls://8.8.8.8:853]", got)
+	}
+}
+
 func TestParseHostPort(t *testing.T) {
 	tests := []struct {
 		in        string
