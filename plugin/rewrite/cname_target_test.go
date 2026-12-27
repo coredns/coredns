@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -247,39 +248,53 @@ func TestCNAMETargetRewriteRcode(t *testing.T) {
 
 	tests := []struct {
 		name     string
+		qtype    uint16
 		old      dns.Msg // what follows the CNAME to the old target
 		new      dns.Msg // the lookup of the new target
 		expected int
+		ns       []dns.RR
 	}{
 		{
-			"NXDOMAIN to NOERROR",
+			"NXDOMAIN to NOERROR", dns.TypeA,
 			dns.Msg{MsgHdr: dns.MsgHdr{Rcode: dns.RcodeNameError}, Ns: oldSOA},
 			dns.Msg{Answer: newA},
-			dns.RcodeSuccess,
+			dns.RcodeSuccess, nil,
 		},
 		{
-			"NOERROR to NXDOMAIN",
+			"NOERROR to NXDOMAIN", dns.TypeA,
 			dns.Msg{Answer: oldA},
 			dns.Msg{MsgHdr: dns.MsgHdr{Rcode: dns.RcodeNameError}, Ns: newSOA},
-			dns.RcodeNameError,
+			dns.RcodeNameError, newSOA,
 		},
 		{
-			"NOERROR to NODATA",
+			"NOERROR to NODATA", dns.TypeA,
 			dns.Msg{Answer: oldA},
 			dns.Msg{Ns: newSOA},
-			dns.RcodeSuccess,
+			dns.RcodeSuccess, newSOA,
 		},
 		{
-			"NOERROR to SERVFAIL",
+			"NOERROR to SERVFAIL", dns.TypeA,
 			dns.Msg{Answer: oldA},
 			dns.Msg{MsgHdr: dns.MsgHdr{Rcode: dns.RcodeServerFailure}},
-			dns.RcodeServerFailure,
+			dns.RcodeServerFailure, nil,
 		},
 		{
-			"NXDOMAIN to REFUSED",
+			"NXDOMAIN to REFUSED", dns.TypeA,
 			dns.Msg{MsgHdr: dns.MsgHdr{Rcode: dns.RcodeNameError}, Ns: oldSOA},
 			dns.Msg{MsgHdr: dns.MsgHdr{Rcode: dns.RcodeRefused}},
-			dns.RcodeSuccess,
+			dns.RcodeSuccess, nil,
+		},
+		{
+			"CNAME query, new target NXDOMAIN", dns.TypeCNAME,
+			dns.Msg{},
+			dns.Msg{MsgHdr: dns.MsgHdr{Rcode: dns.RcodeNameError}, Ns: newSOA},
+			dns.RcodeSuccess, nil,
+		},
+		{
+			"CNAME query, new target SERVFAIL", dns.TypeCNAME,
+			dns.Msg{},
+			dns.Msg{MsgHdr: dns.MsgHdr{Rcode: dns.RcodeServerFailure}},
+			dns.RcodeSuccess, nil,
 		},
 	}
 	for _, tc := range tests {
@@ -303,7 +318,7 @@ func TestCNAMETargetRewriteRcode(t *testing.T) {
 			}
 
 			req := new(dns.Msg)
-			req.SetQuestion("app.example.org.", dns.TypeA)
+			req.SetQuestion("app.example.org.", tc.qtype)
 			rec := dnstest.NewRecorder(&test.ResponseWriter{})
 			if _, err := rw.ServeDNS(context.Background(), rec, req); err != nil {
 				t.Fatal(err)
@@ -316,8 +331,8 @@ func TestCNAMETargetRewriteRcode(t *testing.T) {
 			if !reflect.DeepEqual(rec.Msg.Answer, answer) {
 				t.Errorf("Expected answer %v, got %v", answer, rec.Msg.Answer)
 			}
-			if !reflect.DeepEqual(rec.Msg.Ns, tc.new.Ns) {
-				t.Errorf("Expected authority %v, got %v", tc.new.Ns, rec.Msg.Ns)
+			if !slices.EqualFunc(rec.Msg.Ns, tc.ns, dns.IsDuplicate) {
+				t.Errorf("Expected authority %v, got %v", tc.ns, rec.Msg.Ns)
 			}
 		})
 	}
