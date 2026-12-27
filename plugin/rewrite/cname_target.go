@@ -127,9 +127,19 @@ func (r *cnameTargetRuleWithReqState) RewriteResponse(res *dns.Msg, rr dns.RR) {
 	// add the upstream response to the new answer
 	newAnswer = append(newAnswer, upRes.Answer...)
 	res.Answer = newAnswer
+	res.Ns = upRes.Ns
 	// if not propagated, the truncated response might get cached,
 	// and it will be impossible to resolve the full response
 	res.Truncated = upRes.Truncated
+
+	// The rcode describes the end of the chain, which is now the new target. As in the file
+	// plugin, any other rcode (REFUSED for a zone not served here) leaves the CNAME a valid answer.
+	switch upRes.Rcode {
+	case dns.RcodeNameError, dns.RcodeServerFailure:
+		res.Rcode = upRes.Rcode
+	default:
+		res.Rcode = dns.RcodeSuccess
+	}
 }
 
 func newCNAMERule(nextAction string, args ...string) (Rule, error) {

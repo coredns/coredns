@@ -232,6 +232,97 @@ func doTestCNameTargetTests(t *testing.T, rules []Rule) {
 	}
 }
 
+// msgUpstream answers every lookup with the same message.
+type msgUpstream struct{ msg *dns.Msg }
+
+func (u msgUpstream) Lookup(_ context.Context, _ request.Request, _ string, _ uint16) (*dns.Msg, error) {
+	return u.msg, nil
+}
+
+func TestCNAMETargetRewriteRcode(t *testing.T) {
+	oldA := []dns.RR{test.A("old.example.org. 5 IN A 192.0.2.1")}
+	newA := []dns.RR{test.A("new.example.net. 5 IN A 192.0.2.2")}
+	oldSOA := []dns.RR{test.SOA("example.org. 5 IN SOA ns.example.org. admin.example.org. 1 7200 1800 86400 5")}
+	newSOA := []dns.RR{test.SOA("example.net. 5 IN SOA ns.example.net. admin.example.net. 1 7200 1800 86400 5")}
+
+	tests := []struct {
+		name     string
+		old      dns.Msg // what follows the CNAME to the old target
+		new      dns.Msg // the lookup of the new target
+		expected int
+	}{
+		{
+			"NXDOMAIN to NOERROR",
+			dns.Msg{MsgHdr: dns.MsgHdr{Rcode: dns.RcodeNameError}, Ns: oldSOA},
+			dns.Msg{Answer: newA},
+			dns.RcodeSuccess,
+		},
+		{
+			"NOERROR to NXDOMAIN",
+			dns.Msg{Answer: oldA},
+			dns.Msg{MsgHdr: dns.MsgHdr{Rcode: dns.RcodeNameError}, Ns: newSOA},
+			dns.RcodeNameError,
+		},
+		{
+			"NOERROR to NODATA",
+			dns.Msg{Answer: oldA},
+			dns.Msg{Ns: newSOA},
+			dns.RcodeSuccess,
+		},
+		{
+			"NOERROR to SERVFAIL",
+			dns.Msg{Answer: oldA},
+			dns.Msg{MsgHdr: dns.MsgHdr{Rcode: dns.RcodeServerFailure}},
+			dns.RcodeServerFailure,
+		},
+		{
+			"NXDOMAIN to REFUSED",
+			dns.Msg{MsgHdr: dns.MsgHdr{Rcode: dns.RcodeNameError}, Ns: oldSOA},
+			dns.Msg{MsgHdr: dns.MsgHdr{Rcode: dns.RcodeRefused}},
+			dns.RcodeSuccess,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rule, err := newCNAMERule(Stop, "old.example.org", "new.example.net")
+			if err != nil {
+				t.Fatal(err)
+			}
+			rule.(*cnameTargetRule).Upstream = msgUpstream{&tc.new}
+
+			rw := Rewrite{
+				Next: plugin.HandlerFunc(func(_ context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+					m := new(dns.Msg)
+					m.SetRcode(r, tc.old.Rcode)
+					m.Answer = append([]dns.RR{test.CNAME("app.example.org. 5 IN CNAME old.example.org.")}, tc.old.Answer...)
+					m.Ns = tc.old.Ns
+					w.WriteMsg(m)
+					return dns.RcodeSuccess, nil
+				}),
+				Rules: []Rule{rule},
+			}
+
+			req := new(dns.Msg)
+			req.SetQuestion("app.example.org.", dns.TypeA)
+			rec := dnstest.NewRecorder(&test.ResponseWriter{})
+			if _, err := rw.ServeDNS(context.Background(), rec, req); err != nil {
+				t.Fatal(err)
+			}
+
+			if rec.Msg.Rcode != tc.expected {
+				t.Errorf("Expected rcode %s, got %s", dns.RcodeToString[tc.expected], dns.RcodeToString[rec.Msg.Rcode])
+			}
+			answer := append([]dns.RR{test.CNAME("app.example.org. 5 IN CNAME new.example.net.")}, tc.new.Answer...)
+			if !reflect.DeepEqual(rec.Msg.Answer, answer) {
+				t.Errorf("Expected answer %v, got %v", answer, rec.Msg.Answer)
+			}
+			if !reflect.DeepEqual(rec.Msg.Ns, tc.new.Ns) {
+				t.Errorf("Expected authority %v, got %v", tc.new.Ns, rec.Msg.Ns)
+			}
+		})
+	}
+}
+
 // nilUpstream returns a nil message to simulate an upstream failure path.
 type nilUpstream struct{}
 
