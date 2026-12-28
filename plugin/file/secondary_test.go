@@ -1,7 +1,9 @@
 package file
 
 import (
+	"errors"
 	"fmt"
+	"net"
 	"testing"
 	"time"
 
@@ -245,5 +247,60 @@ func TestTransferInDoesNotMergeRecordsFromFailedPrimary(t *testing.T) {
 
 	if injectedElem, found := z.Search(injectedName); found && len(injectedElem.Type(dns.TypeA)) != 0 {
 		t.Fatalf("record %q from failed primary was published: %v", injectedName, injectedElem.Type(dns.TypeA))
+	}
+}
+
+// A transfer that is given up halfway must not keep its connection open.
+func TestTransferInClosesRejectedTransfer(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Failed to listen: %s", err)
+	}
+	defer ln.Close()
+
+	primary := make(chan error, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			primary <- err
+			return
+		}
+		defer conn.Close()
+
+		co := &dns.Conn{Conn: conn}
+		req, err := co.ReadMsg()
+		if err != nil {
+			primary <- err
+			return
+		}
+		soa := test.SOA(testZone + " IN SOA bla. bla. 1 0 0 0 0")
+		// The zone is rejected at the NSEC3PARAM, with more messages to come.
+		nsec3param := &dns.NSEC3PARAM{Hdr: dns.RR_Header{Name: testZone, Rrtype: dns.TypeNSEC3PARAM, Class: dns.ClassINET}, Hash: dns.SHA1}
+		for _, rrs := range [][]dns.RR{{soa, nsec3param}, {test.A("a." + testZone + " IN A 127.0.0.1")}, {test.A("b." + testZone + " IN A 127.0.0.1")}} {
+			m := new(dns.Msg)
+			m.SetReply(req)
+			m.Answer = rrs
+			if err := co.WriteMsg(m); err != nil {
+				break // already closed by the secondary
+			}
+		}
+
+		conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, err = conn.Read(make([]byte, 1))
+		var netErr net.Error
+		if errors.As(err, &netErr) && netErr.Timeout() {
+			primary <- errors.New("connection is still open")
+			return
+		}
+		primary <- nil
+	}()
+
+	z := NewZone(testZone, "stdin")
+	z.TransferFrom = []string{ln.Addr().String()}
+	if err := z.TransferIn(nil); err == nil {
+		t.Error("Expected an error for a zone with NSEC3PARAM, got none")
+	}
+	if err := <-primary; err != nil {
+		t.Errorf("Expected the secondary to close the connection, got: %s", err)
 	}
 }
