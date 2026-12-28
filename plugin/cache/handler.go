@@ -22,14 +22,15 @@ func (c *Cache) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) 
 		return plugin.NextOrFailure(c.Name(), c.Next, ctx, w, r)
 	}
 
-	rc := r.Copy() // We potentially modify r, to prevent other plugins from seeing this (r is a pointer), copy r into rc.
-	state := request.Request{W: w, Req: rc}
+	// The cache does not change r. A refresh or prefetch copies r before it
+	// changes the request.
+	state := request.Request{W: w, Req: r}
 	do := state.Do()
 	cd := r.CheckingDisabled
 	ad := r.AuthenticatedData
 
 	if !plugin.Zones(c.Zones).Contains(state.Name()) || plugin.Zones(c.bypass).Contains(state.Name()) {
-		return plugin.NextOrFailure(c.Name(), c.Next, ctx, w, rc)
+		return plugin.NextOrFailure(c.Name(), c.Next, ctx, w, r.Copy())
 	}
 
 	now := c.now()
@@ -106,12 +107,12 @@ func (c *Cache) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) 
 			// counted as served stale.
 			now = now.Add(time.Duration(i.ttl(now)) * time.Second)
 			if !c.verifyStale {
-				c.tryPrefetch(ctx, i, server, rc, do, cd, now, true)
+				c.tryPrefetch(ctx, i, server, r, do, cd, now, true)
 			}
 			servedStale.WithLabelValues(server, c.zonesMetricLabel, c.viewMetricLabel).Inc()
 		}
 	} else if c.shouldPrefetch(i, now) {
-		c.tryPrefetch(ctx, i, server, rc, do, cd, now, false)
+		c.tryPrefetch(ctx, i, server, r, do, cd, now, false)
 	}
 
 	if i.wildcard != "" {
