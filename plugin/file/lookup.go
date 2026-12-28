@@ -2,6 +2,7 @@ package file
 
 import (
 	"context"
+	"slices"
 
 	"github.com/coredns/coredns/core/dnsserver"
 	"github.com/coredns/coredns/plugin"
@@ -365,12 +366,14 @@ func (a Apex) soa(do bool) []dns.RR {
 	return []dns.RR{a.SOA}
 }
 
+// ns returns the NS records of the apex. The returned slice has no spare capacity, so
+// that appending to it never writes into the zone data, which concurrent lookups share.
 func (a Apex) ns(do bool) []dns.RR {
+	ret := slices.Clip(a.NS)
 	if do {
-		ret := append(a.NS, a.SIGNS...)
-		return ret
+		ret = slices.Clip(append(ret, a.SIGNS...))
 	}
-	return a.NS
+	return ret
 }
 
 // authority returns the records for the authority section of a response with
