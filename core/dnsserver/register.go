@@ -214,6 +214,19 @@ func (c *Config) AddPlugin(m plugin.Plugin) {
 	c.Plugin = append(c.Plugin, m)
 }
 
+// OnNewServer adds fn to the functions to be called for each [NewServer] that
+// this config is attached to. [Config.NumSockets] is respected.
+//
+// Server is not fully initialized until [caddy.Controller.OnStartup] fires,
+// e.g. it cannot handle upstream requests via [Server.ServeDNS].
+func (c *Config) OnNewServer(fn func(*Server) error) {
+	first := c.firstConfigInBlock
+	if first == nil {
+		first = c
+	}
+	first.newServerFuncs = append(first.newServerFuncs, fn)
+}
+
 // AllowOpcode permits a non-default DNS opcode to reach this config's plugin chain
 // on UDP, TCP, and DNS-over-TLS listeners. Plugins should call it during setup.
 // The listener still requires exactly one question, and configs that do not opt in
