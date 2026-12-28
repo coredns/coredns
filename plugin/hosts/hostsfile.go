@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -354,17 +355,11 @@ func isSpace(c byte) bool {
 }
 
 func (h *Hostsfile) lookupStaticHostLocked(m, wild map[string][]net.IP, host string) []net.IP {
-	if ips, ok := m[host]; ok {
-		ipsCp := make([]net.IP, len(ips))
-		copy(ipsCp, ips)
-		return ipsCp
+	if ips, ok := m[host]; ok || len(wild) == 0 {
+		return ips
 	}
 	if pattern := replaceWithAsteriskLabel(host); pattern != "" {
-		if ips, ok := wild[pattern]; ok {
-			ipsCp := make([]net.IP, len(ips))
-			copy(ipsCp, ips)
-			return ipsCp
-		}
+		return wild[pattern]
 	}
 	return nil
 }
@@ -385,7 +380,8 @@ func (h *Hostsfile) lookupStaticHostFamily(host string, v4 bool) []net.IP {
 		ip1 = h.lookupStaticHostLocked(h.hmap.name6, h.hmap.wildName6, host)
 		ip2 = h.lookupStaticHostLocked(h.inline.name6, h.inline.wildName6, host)
 	}
-	return append(ip1, ip2...)
+	// Copy the two cached slices into a single result before releasing the lock.
+	return slices.Concat(ip1, ip2)
 }
 
 // LookupStaticHostV4 looks up the IPv4 addresses for the given host from the hosts file.
