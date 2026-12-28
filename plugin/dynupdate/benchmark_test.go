@@ -3,6 +3,7 @@ package dynupdate
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -97,6 +98,47 @@ func BenchmarkUpdate(b *testing.B) {
 			}
 		}
 	}
+}
+
+// BenchmarkPrerequisites measures one record compared with a large RRset, and
+// one prerequisite for each of many names. Both run while the zone is locked.
+func BenchmarkPrerequisites(b *testing.B) {
+	large := &DynUpdate{Zone: testZone}
+	many := &DynUpdate{Zone: testZone}
+	for i := range defaultMaxRecords {
+		ip := net.IPv4(10, 0, byte(i>>8), byte(i))
+		large.records = append(large.records, prerequisiteA("host.example.org.", ip))
+		many.records = append(many.records, prerequisiteA(fmt.Sprintf("host-%d.example.org.", i), ip))
+	}
+	names := make([]dns.RR, 0, defaultMaxUpdateRecords)
+	for i := range defaultMaxUpdateRecords {
+		names = append(names, prerequisiteA(many.records[i].Header().Name, net.IPv4(10, 0, byte(i>>8), byte(i))))
+	}
+	for _, tc := range []struct {
+		name          string
+		d             *DynUpdate
+		prerequisites []dns.RR
+		want          int
+	}{
+		{"large-rrset", large, []dns.RR{prerequisiteA("host.example.org.", net.IPv4(10, 0, 0, 0))}, dns.RcodeNXRrset},
+		{"many-names", many, names, dns.RcodeSuccess},
+	} {
+		for _, rr := range tc.prerequisites {
+			rr.Header().Ttl = 0
+		}
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if got := tc.d.checkPrerequisites(tc.prerequisites); got != tc.want {
+					b.Fatalf("rcode = %d, want %d", got, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func prerequisiteA(name string, ip net.IP) *dns.A {
+	return &dns.A{Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60}, A: ip}
 }
 
 func benchmarkZone(b *testing.B, count int, durable bool) *DynUpdate {

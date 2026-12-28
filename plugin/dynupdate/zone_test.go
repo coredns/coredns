@@ -63,3 +63,32 @@ func TestSameRRBareHeader(t *testing.T) {
 		t.Fatal("nil header compared equal")
 	}
 }
+
+func TestSameRRset(t *testing.T) {
+	a := mustRR(t, "host.example.org. 60 IN A 192.0.2.1")
+	aOtherTTL := mustRR(t, "HOST.example.org. 300 IN A 192.0.2.1")
+	b := mustRR(t, "host.example.org. 60 IN A 192.0.2.2")
+	c := mustRR(t, "host.example.org. 60 IN A 192.0.2.3")
+	tests := []struct {
+		name       string
+		have, want []dns.RR
+		same       bool
+	}{
+		{"other order", []dns.RR{a, b, c}, []dns.RR{c, a, b}, true},
+		{"case and TTL", []dns.RR{a, b}, []dns.RR{b, aOtherTTL}, true},
+		{"duplicate in want", []dns.RR{a, b}, []dns.RR{a, b, a}, true},
+		{"duplicate in have", []dns.RR{a, b, a}, []dns.RR{a, b}, true},
+		{"duplicate hides a missing record", []dns.RR{a, a}, []dns.RR{a, b}, false},
+		{"want is a subset", []dns.RR{a, b, c}, []dns.RR{a, b}, false},
+		{"want is a superset", []dns.RR{a, b}, []dns.RR{a, b, c}, false},
+		{"other record", []dns.RR{a, b}, []dns.RR{a, c}, false},
+		{"no records", nil, []dns.RR{a}, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sameRRset(tc.have, tc.want); got != tc.same {
+				t.Fatalf("sameRRset = %v, want %v", got, tc.same)
+			}
+		})
+	}
+}
