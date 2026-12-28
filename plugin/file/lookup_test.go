@@ -653,6 +653,15 @@ var glueNSECTestCases = []test.Case{
 			test.NS("example.org.	3600	IN	NS	ns.example.net."),
 		},
 	},
+	{
+		// Wildcard NODATA: the same proof, next to the NSEC of the wildcard.
+		Qname: "b.w.example.org.", Qtype: dns.TypeA, Do: true,
+		Ns: []dns.RR{
+			test.NSEC("*.w.example.org.	3600	IN	NSEC	a.w.example.org. TXT RRSIG NSEC"),
+			test.NSEC("a.w.example.org.	3600	IN	NSEC	example.org. NS RRSIG NSEC"),
+			test.SOA("example.org.	3600	IN	SOA	ns.example.net. admin.example.net. 1 7200 3600 1209600 3600"),
+		},
+	},
 }
 
 func TestLookupNSECAfterGlue(t *testing.T) {
