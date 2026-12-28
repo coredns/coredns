@@ -54,6 +54,10 @@ Transfer:
 				if err := candidate.Insert(rr); err != nil {
 					log.Errorf("Failed to parse transfer `%s' from: %q: %v", z.origin, tr, err)
 					Err = err
+					// The transfer goroutine blocks until its envelopes are read, holding the connection.
+					t.Close()
+					for range c {
+					}
 					continue Transfer
 				}
 				if validate != nil {
