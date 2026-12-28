@@ -122,8 +122,8 @@ func hostsParse(c *caddy.Controller) (Hosts, error) {
 				h.options.autoReverse = false
 			case "ttl":
 				remaining := c.RemainingArgs()
-				if len(remaining) < 1 {
-					return h, c.Errf("ttl needs a time in second")
+				if len(remaining) != 1 {
+					return h, c.Errf("ttl requires exactly one argument in seconds")
 				}
 				ttl, err := strconv.Atoi(remaining[0])
 				if err != nil {

@@ -95,6 +95,27 @@ func TestHostsParse(t *testing.T) {
 	}
 }
 
+func TestHostsParseTTL(t *testing.T) {
+	c := caddy.NewTestController("dns", `hosts {
+		ttl 1 hour
+	}`)
+	if h, err := hostsParse(c); err == nil {
+		t.Fatalf("expected an error for ttl 1 hour, got a TTL of %d seconds", h.options.ttl)
+	}
+
+	c = caddy.NewTestController("dns", `hosts {
+		ttl 600
+		no_reverse
+	}`)
+	h, err := hostsParse(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.options.ttl != 600 || h.options.autoReverse {
+		t.Fatalf("got ttl %d, autoReverse %t", h.options.ttl, h.options.autoReverse)
+	}
+}
+
 func TestHostsInlineParse(t *testing.T) {
 	tests := []struct {
 		inputFileRules      string
