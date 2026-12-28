@@ -315,7 +315,7 @@ func TestCNAMETargetRewriteRcode(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			rule, err := newCNAMERule(Stop, "old.example.org", "new.example.net")
+			rule, err := newCNAMERule(Stop, ExactMatch, "old.example.org", "new.example.net")
 			if err != nil {
 				t.Fatal(err)
 			}
