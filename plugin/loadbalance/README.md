@@ -77,6 +77,16 @@ where `ipXY` is an IP address for `domain-nameX` and `weightXY` is the weight va
 The `weighted` policy selects one of the address record in the result list and moves it to the top (first) position in the list. The random selection takes into account the weight values assigned to the addresses in the weight file. If an address in the result list is associated with no weight value in the weight file then the default weight value "1" is assumed for it when the selection is performed.
 
 
+## Metrics
+
+When the *prometheus* plugin is enabled, the following metrics describe time spent in
+the load balancing policy, excluding the downstream response write:
+
+* `coredns_loadbalance_shuffles_in_flight` - number of responses currently executing the policy.
+* `coredns_loadbalance_shuffle_duration_seconds{answer_size}` - policy execution duration.
+  `answer_size` is the count of records in the answer section before rewriting, grouped into
+  `0-1`, `2-4`, `5-16`, and `17+`. The policy can also reorder the authority and additional sections.
+
 ## Examples
 
 Load balance replies coming back from Google Public DNS:

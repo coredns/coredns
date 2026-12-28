@@ -39,7 +39,7 @@ func (r *LoadBalanceResponseWriter) WriteMsg(res *dns.Msg) error {
 		return r.ResponseWriter.WriteMsg(res)
 	}
 
-	res = r.shuffle(res)
+	res = shuffle(r.shuffle, res)
 	if r.limitAnswers > 0 {
 		limitAnswers(res, r.limitAnswers)
 	}

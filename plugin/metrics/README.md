@@ -15,6 +15,8 @@ the following metrics are exported:
 * `coredns_build_info{version, revision, goversion}` - info about CoreDNS itself.
 * `coredns_panics_total{}` - total number of panics.
 * `coredns_dns_requests_total{server, zone, view, proto, family, type}` - total query count.
+* `coredns_dns_requests_started_total` - requests that entered the monitored handler chain, counted before downstream plugins run. Requests rejected before the chain are excluded.
+* `coredns_dns_requests_in_flight` - requests currently executing in the monitored handler chain. Both new metrics are process-wide.
 * `coredns_dns_request_duration_seconds{server, zone, view}` - duration to process each query.
 * `coredns_dns_request_size_bytes{server, zone, view, proto}` - size of the request in bytes. Uses the original size before any plugin rewrites.
 * `coredns_dns_do_requests_total{server, view, zone}` -  queries that have the DO bit set
