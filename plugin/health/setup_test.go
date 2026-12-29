@@ -18,6 +18,9 @@ func TestSetupHealth(t *testing.T) {
 		{`health localhost:1234 {
 			lameduck 4s
 }`, false, ""},
+		{`health localhost:1234 {
+			lameduck 0s
+}`, false, ""},
 		{`health bla:a`, false, ""},
 
 		{`health bla`, true, ""},
@@ -25,6 +28,9 @@ func TestSetupHealth(t *testing.T) {
 		{`health localhost:1234 {
 			lameduck a
 }`, true, ""},
+		{`health localhost:1234 {
+			lameduck -4s
+}`, true, "lameduck"},
 		{`health localhost:1234 {
 			lamedudk 4
 } `, true, "unknown property"},

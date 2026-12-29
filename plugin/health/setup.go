@@ -56,6 +56,9 @@ func parse(c *caddy.Controller) (string, time.Duration, error) {
 				if err != nil {
 					return "", 0, fmt.Errorf("unable to parse lameduck duration value: '%v' : %v", args[0], err)
 				}
+				if l < 0 {
+					return "", 0, fmt.Errorf("lameduck duration must not be negative: '%v'", args[0])
+				}
 				dur = l
 			default:
 				return "", 0, c.Errf("unknown property '%s'", c.Val())
