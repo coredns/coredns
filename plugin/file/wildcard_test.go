@@ -517,3 +517,96 @@ func TestLookupEmptyNonTerminalWildcard(t *testing.T) {
 		t.Errorf("Expected NoData result for empty non-terminal wildcard, got %v", result)
 	}
 }
+
+const signedWildcardCNAME = `
+$ORIGIN example.org.
+$TTL 3600
+@       IN SOA   ns hostmaster 1 7200 3600 1209600 3600
+@       IN RRSIG SOA 13 2 3600 20370101000000 20260101000000 1 example.org. AAAA
+@       IN NS    ns
+@       IN RRSIG NS 13 2 3600 20370101000000 20260101000000 1 example.org. AAAA
+@       IN NSEC  host NS SOA RRSIG NSEC
+@       IN RRSIG NSEC 13 2 3600 20370101000000 20260101000000 1 example.org. AAAA
+host    IN A     192.0.2.1
+host    IN RRSIG A 13 3 3600 20370101000000 20260101000000 1 example.org. AAAA
+host    IN NSEC  sub A RRSIG NSEC
+host    IN RRSIG NSEC 13 3 3600 20370101000000 20260101000000 1 example.org. AAAA
+sub     IN NS    ns.sub
+sub     IN NSEC  *.wild NS RRSIG NSEC
+sub     IN RRSIG NSEC 13 3 3600 20370101000000 20260101000000 1 example.org. AAAA
+*.wild  IN CNAME host
+*.wild  IN RRSIG CNAME 13 3 3600 20370101000000 20260101000000 1 example.org. AAAA
+*.wild  IN NSEC  d.wild CNAME RRSIG NSEC
+*.wild  IN RRSIG NSEC 13 3 3600 20370101000000 20260101000000 1 example.org. AAAA
+d.wild  IN A     192.0.2.2
+d.wild  IN RRSIG A 13 4 3600 20370101000000 20260101000000 1 example.org. AAAA
+d.wild  IN NSEC  *.zone A RRSIG NSEC
+d.wild  IN RRSIG NSEC 13 4 3600 20370101000000 20260101000000 1 example.org. AAAA
+*.zone  IN CNAME www.sub
+*.zone  IN RRSIG CNAME 13 3 3600 20370101000000 20260101000000 1 example.org. AAAA
+*.zone  IN NSEC  @ CNAME RRSIG NSEC
+*.zone  IN RRSIG NSEC 13 3 3600 20370101000000 20260101000000 1 example.org. AAAA
+`
+
+// A signed answer synthesized from a wildcard CNAME needs the signature of the CNAME under the name
+// that was asked for, and the NSEC that says this name does not exist.
+func TestLookupWildcardCNAMEDNSSEC(t *testing.T) {
+	const name = "example.org."
+	zone, err := Parse(strings.NewReader(signedWildcardCNAME), name, "stdin", 0)
+	if err != nil {
+		t.Fatalf("Expect no error when reading zone, got %q", err)
+	}
+
+	tests := []struct {
+		qname  string
+		do     bool
+		result Result
+		nsec   string // owner of the NSEC that covers qname
+	}{
+		{"a.wild.example.org.", true, Success, "*.wild.example.org."},
+		{"e.wild.example.org.", true, Success, "d.wild.example.org."},
+		{"e.wild.example.org.", false, Success, ""},
+		{"a.zone.example.org.", true, Delegation, "*.zone.example.org."},
+	}
+
+	for _, tc := range tests {
+		m := new(dns.Msg)
+		m.SetQuestion(tc.qname, dns.TypeA)
+		m.SetEdns0(4096, tc.do)
+		state := request.Request{W: &test.ResponseWriter{}, Req: m}
+
+		answer, ns, _, result := zone.Lookup(context.TODO(), state, tc.qname)
+		if result != tc.result {
+			t.Errorf("%s (do=%t): expected result %d, got %d", tc.qname, tc.do, tc.result, result)
+		}
+
+		sigOwner := ""
+		for _, rr := range answer {
+			if sig, ok := rr.(*dns.RRSIG); ok && sig.TypeCovered == dns.TypeCNAME {
+				sigOwner = sig.Hdr.Name
+			}
+		}
+		expectedOwner := ""
+		if tc.do {
+			expectedOwner = tc.qname
+		}
+		if sigOwner != expectedOwner {
+			t.Errorf("%s (do=%t): expected CNAME signature owner %q, got %q", tc.qname, tc.do, expectedOwner, sigOwner)
+		}
+
+		nsec, nsecSig := "", ""
+		for _, rr := range ns {
+			switch x := rr.(type) {
+			case *dns.NSEC:
+				nsec = x.Hdr.Name
+			case *dns.RRSIG:
+				if x.TypeCovered == dns.TypeNSEC {
+					nsecSig = x.Hdr.Name
+				}
+			}
+		}
+		if nsec != tc.nsec || nsecSig != tc.nsec {
+			t.Errorf("%s (do=%t): expected NSEC and signature of %q, got %q and %q", tc.qname, tc.do, tc.nsec, nsec, nsecSig)
+		}
+	}
+}

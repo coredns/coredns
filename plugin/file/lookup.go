@@ -2,6 +2,7 @@ package file
 
 import (
 	"context"
+	"slices"
 
 	"github.com/coredns/coredns/core/dnsserver"
 	"github.com/coredns/coredns/plugin"
@@ -212,7 +213,15 @@ func (z *Zone) Lookup(ctx context.Context, state request.Request, qname string) 
 
 		if rrs := wildElem.TypeForWildcard(dns.TypeCNAME, qname); len(rrs) > 0 && qtype != dns.TypeCNAME {
 			ctx = context.WithValue(ctx, dnsserver.LoopKey{}, loop+1)
-			return z.externalLookup(ctx, state, tr, wildElem, rrs)
+			answer, ns, extra, rcode := z.externalLookup(ctx, state, tr, wildElem, rrs)
+			if do && rcode != ServerFailure {
+				// An NSEC is needed to say qname itself does not exist (RFC 4035, section 3.1.3.3).
+				if deny, found := tr.Prev(qname); found {
+					nsec := typeFromElem(z.nsecOwner(tr, deny), dns.TypeNSEC, do)
+					ns = append(slices.Clip(ns), nsec...)
+				}
+			}
+			return answer, ns, extra, rcode
 		}
 
 		rrs := wildElem.TypeForWildcard(qtype, qname)
@@ -392,7 +401,8 @@ func (z *Zone) externalLookup(ctx context.Context, state request.Request, tr *tr
 	do := state.Do()
 
 	if do {
-		sigs := elem.Type(dns.TypeRRSIG)
+		// elem can be a wildcard, its signatures need the same owner name as the synthesized CNAME.
+		sigs := elem.TypeForWildcard(dns.TypeRRSIG, rrs[0].Header().Name)
 		sigs = rrutil.SubTypeSignature(sigs, dns.TypeCNAME)
 		rrs = append(rrs, sigs...)
 	}
