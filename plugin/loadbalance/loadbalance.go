@@ -2,6 +2,7 @@ package loadbalance
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/miekg/dns"
 )
@@ -39,7 +40,17 @@ func (r *LoadBalanceResponseWriter) WriteMsg(res *dns.Msg) error {
 		return r.ResponseWriter.WriteMsg(res)
 	}
 
+	// A TSIG record must stay the last record of the additional section
+	// (RFC 8945, Section 5.1), otherwise the response is not signed. Keep it
+	// out of the shuffle.
+	tsig := res.IsTsig()
+	if tsig != nil {
+		res.Extra = res.Extra[:len(res.Extra)-1]
+	}
 	res = r.shuffle(res)
+	if tsig != nil {
+		res.Extra = append(slices.Clip(res.Extra), tsig)
+	}
 	if r.limitAnswers > 0 {
 		limitAnswers(res, r.limitAnswers)
 	}

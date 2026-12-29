@@ -300,3 +300,37 @@ func TestLoadBalanceWriteMsgEmptyQuestion(t *testing.T) {
 		t.Errorf("answer section has %d records, want 2", got)
 	}
 }
+
+func TestLoadBalanceKeepsTSIGLast(t *testing.T) {
+	rec := dnstest.NewRecorder(&test.ResponseWriter{})
+	lw := &LoadBalanceResponseWriter{ResponseWriter: rec, shuffle: randomShuffle}
+
+	tsig := &dns.TSIG{
+		Hdr:       dns.RR_Header{Name: "key.example.org.", Rrtype: dns.TypeTSIG, Class: dns.ClassANY},
+		Algorithm: dns.HmacSHA256,
+	}
+
+	res := new(dns.Msg)
+	res.SetQuestion("example.org.", dns.TypeNS)
+	res.Response = true
+	res.Answer = []dns.RR{
+		test.NS("example.org. 300 IN NS ns1.example.org."),
+		test.NS("example.org. 300 IN NS ns2.example.org."),
+	}
+	res.Extra = []dns.RR{
+		test.A("ns1.example.org. 300 IN A 10.0.0.1"),
+		test.A("ns2.example.org. 300 IN A 10.0.0.2"),
+		tsig,
+	}
+
+	if err := lw.WriteMsg(res); err != nil {
+		t.Fatalf("WriteMsg: %v", err)
+	}
+	extra := rec.Msg.Extra
+	if len(extra) != 3 {
+		t.Fatalf("additional section has %d records, want 3", len(extra))
+	}
+	if rec.Msg.IsTsig() != tsig {
+		t.Errorf("TSIG is not the last record of the additional section: %v", extra)
+	}
+}
