@@ -27,6 +27,13 @@ var autopathTestCases = []test.Case{
 			test.A("a.example.com." + defaultA),
 		},
 	},
+	{
+		// The first search path element itself, there is nothing to expand.
+		Qname: "example.org.", Qtype: dns.TypeA,
+		Answer: []dns.RR{
+			test.A("example.org." + defaultA),
+		},
+	},
 }
 
 func newTestAutoPath() *AutoPath {
@@ -36,6 +43,7 @@ func newTestAutoPath() *AutoPath {
 		"b.example.org.": dns.RcodeNameError,
 		"b.com.":         dns.RcodeSuccess,
 		"a.example.com.": dns.RcodeSuccess,
+		"example.org.":   dns.RcodeSuccess,
 	})
 
 	ap.search = []string{"example.org.", "example.com.", "com.", ""}
@@ -176,7 +184,7 @@ func TestInSearchPath(t *testing.T) {
 		b     bool
 	}{
 		{"google.com", false},
-		{"default.svc.cluster.local.", true},
+		{"default.svc.cluster.local.", false},
 		{"a.default.svc.cluster.local.", true},
 		{"a.b.svc.cluster.local.", false},
 	}

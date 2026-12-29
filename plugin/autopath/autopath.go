@@ -148,13 +148,11 @@ func (a *AutoPath) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Ms
 // Name implements the Handler interface.
 func (a *AutoPath) Name() string { return "autopath" }
 
-// firstInSearchPath checks if name is equal to are a sibling of the first element in the search path.
+// firstInSearchPath checks if name is a subdomain of the first element in the search path. The first
+// element itself does not count: it has no name in front of it to try with the other elements.
 func firstInSearchPath(name string, searchpath []string) bool {
 	if name == searchpath[0] {
-		return true
+		return false
 	}
-	if dns.IsSubDomain(searchpath[0], name) {
-		return true
-	}
-	return false
+	return dns.IsSubDomain(searchpath[0], name)
 }
