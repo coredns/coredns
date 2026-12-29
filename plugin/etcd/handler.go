@@ -41,7 +41,11 @@ func (e *Etcd) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (
 	case dns.TypeSRV:
 		records, extra, err = plugin.SRV(ctx, e, zone, state, opt)
 	case dns.TypeSOA:
-		records, err = plugin.SOA(ctx, e, zone, state, opt)
+		if state.Name() == zone {
+			records, err = plugin.SOA(ctx, e, zone, state, opt)
+			break
+		}
+		fallthrough
 	case dns.TypeNS:
 		if state.Name() == zone {
 			records, extra, err = plugin.NS(ctx, e, zone, state, opt)
