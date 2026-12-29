@@ -38,6 +38,7 @@ type dio struct {
 	queue              chan *tap.Dnstap
 	dropped            atomic.Uint32
 	quit               chan struct{}
+	done               chan struct{}
 	flushTimeout       time.Duration
 	tcpTimeout         time.Duration
 	skipVerify         bool
@@ -108,6 +109,11 @@ func (d *dio) dial() error {
 
 // Connect connects to the dnstap endpoint.
 func (d *dio) connect() error {
+	if d.done != nil {
+		<-d.done // the I/O routine stopped by close
+	}
+	d.quit = make(chan struct{})
+	d.done = make(chan struct{})
 	err := d.dial()
 	go d.serve()
 	return err
@@ -136,6 +142,7 @@ func (d *dio) write(payload *tap.Dnstap) error {
 }
 
 func (d *dio) serve() {
+	defer close(d.done)
 	flushTicker := time.NewTicker(d.flushTimeout)
 	errorCheckTicker := time.NewTicker(d.errorCheckInterval)
 	defer flushTicker.Stop()

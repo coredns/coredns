@@ -244,3 +244,23 @@ func TestListenerClose(t *testing.T) {
 		t.Error("Expected listener quit channel to be closed")
 	}
 }
+
+// When a reload fails, the running config listens again after close.
+func TestListenerListenAfterClose(t *testing.T) {
+	l := newListener("tcp", "127.0.0.1:0")
+	for range 2 {
+		if err := l.listen(); err != nil {
+			t.Fatal(err)
+		}
+		conn, err := net.Dial("tcp", l.ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.SetDeadline(time.Now().Add(2 * time.Second))
+		if _, err := fs.NewDecoder(conn, &fs.DecoderOptions{ContentType: []byte("protobuf:dnstap.Dnstap"), Bidirectional: true}); err != nil {
+			t.Fatalf("No handshake from the listener: %s", err)
+		}
+		conn.Close()
+		l.close()
+	}
+}

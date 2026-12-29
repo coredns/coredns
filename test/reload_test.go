@@ -3,10 +3,14 @@ package test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +18,7 @@ import (
 	"github.com/coredns/coredns/core/dnsserver"
 	"github.com/coredns/coredns/plugin"
 
+	fs "github.com/farsightsec/golang-framestream"
 	"github.com/miekg/dns"
 )
 
@@ -361,6 +366,135 @@ func TestMetricsAvailableAfterReloadAndFailedReload(t *testing.T) {
 
 	instReload.Stop()
 	// verify that metrics have not been pushed
+}
+
+// TestDnstapAfterFailedReload checks that dnstap keeps sending messages when a reload fails,
+// and that a valid Corefile can still be loaded afterwards.
+func TestDnstapAfterFailedReload(t *testing.T) {
+	addr, frames, _ := dnstapSink(t)
+	corefile := ".:0 {\n\tdnstap tcp://" + addr + "\n\twhoami\n}\n"
+	inst, udp, _, err := CoreDNSServerAndPorts(corefile)
+	if err != nil {
+		t.Fatalf("Could not get CoreDNS serving instance: %s", err)
+	}
+	invalid := NewInput(strings.Replace(corefile, "whoami", "whoami\n\tinvalid", 1))
+	for range 2 {
+		if _, err := inst.Restart(invalid); err == nil {
+			t.Fatal("Invalid test - this reload should fail")
+		}
+		waitForDnstap(t, udp, frames)
+	}
+
+	inst, err = inst.Restart(NewInput(corefile))
+	if err != nil {
+		t.Fatalf("Could not restart CoreDNS: %s", err)
+	}
+	defer inst.Stop()
+	udp, _ = CoreDNSServerPorts(inst, 0)
+	waitForDnstap(t, udp, frames)
+}
+
+var (
+	registerFailOnRestart sync.Once
+	failOnRestart         atomic.Bool
+)
+
+// TestDnstapReloadFailsBeforeDnstap checks that dnstap is not started again when a reload fails
+// in the OnRestart of a plugin that runs before dnstap, so that dnstap was never stopped.
+func TestDnstapReloadFailsBeforeDnstap(t *testing.T) {
+	registerFailOnRestart.Do(func() {
+		dnsserver.Directives = append([]string{"failonrestart"}, dnsserver.Directives...)
+		plugin.Register("failonrestart", func(c *caddy.Controller) error {
+			c.OnRestart(func() error {
+				if failOnRestart.Load() {
+					return errors.New("failonrestart")
+				}
+				return nil
+			})
+			return nil
+		})
+	})
+	failOnRestart.Store(false)
+	addr, frames, conns := dnstapSink(t)
+	corefile := ".:0 {\n\tfailonrestart\n\tdnstap tcp://" + addr + "\n\twhoami\n}\n"
+	inst, udp, _, err := CoreDNSServerAndPorts(corefile)
+	if err != nil {
+		t.Fatalf("Could not get CoreDNS serving instance: %s", err)
+	}
+	defer inst.Stop()
+	// First a reload that fails after dnstap was stopped, then one that fails before.
+	if _, err := inst.Restart(NewInput(strings.Replace(corefile, "whoami", "whoami\n\tinvalid", 1))); err == nil {
+		t.Fatal("Invalid test - this reload should fail")
+	}
+	// connect returns after the handshake with the collector, so the count is final when Restart returns.
+	before := conns.Load()
+	failOnRestart.Store(true)
+	if _, err := inst.Restart(NewInput(corefile)); err == nil {
+		t.Fatal("Invalid test - this reload should fail")
+	}
+	if after := conns.Load(); after != before {
+		t.Errorf("Expected %d connections to the dnstap collector after the failed reload, got %d", before, after)
+	}
+	waitForDnstap(t, udp, frames)
+}
+
+// dnstapSink returns the address of a dnstap (Frame Streams) collector, a channel that gets a
+// value for every message it receives, and the number of connections it accepted.
+func dnstapSink(t *testing.T) (string, chan struct{}, *atomic.Int32) {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	frames := make(chan struct{}, 100)
+	conns := new(atomic.Int32)
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			conns.Add(1)
+			go func() {
+				defer conn.Close()
+				dec, err := fs.NewDecoder(conn, &fs.DecoderOptions{ContentType: []byte("protobuf:dnstap.Dnstap"), Bidirectional: true})
+				for err == nil {
+					if _, err = dec.Decode(); err == nil {
+						frames <- struct{}{}
+					}
+				}
+			}()
+		}
+	}()
+	return l.Addr().String(), frames, conns
+}
+
+// waitForDnstap sends queries to server until the dnstap sink gets both messages of one of them.
+func waitForDnstap(t *testing.T, server string, frames chan struct{}) {
+	t.Helper()
+	m := new(dns.Msg)
+	m.SetQuestion("example.org.", dns.TypeA)
+	for range 5 {
+		for len(frames) > 0 {
+			<-frames
+		}
+		dns.Exchange(m, server)
+		timeout := time.After(2 * time.Second)
+		got := 0
+		for got < 2 {
+			select {
+			case <-frames:
+				got++
+			case <-timeout:
+				got = 3
+			}
+		}
+		if got == 2 {
+			return
+		}
+	}
+	t.Fatal("No dnstap messages received")
 }
 
 // TestReloadUnreadyPlugin tests that the ready plugin properly resets the list of readiness implementors during a reload.
