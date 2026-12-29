@@ -21,6 +21,11 @@ func TestTransferIn(t *testing.T) {
 			`from 127.0.0.1 127.0.0.2`,
 			false, []string{"127.0.0.1:53", "127.0.0.2:53"},
 		},
+		// Bad transfer from invalid port
+		{
+			`from 8.8.8.8:99999`,
+			true, []string{},
+		},
 		// Bad transfer from garbage
 		{
 			`from !@#$%^&*()`,

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/coredns/coredns/plugin/pkg/transport"
@@ -42,7 +43,7 @@ func HostPortOrFile(s ...string) ([]string, error) {
 			continue
 		}
 
-		addr, _, err := net.SplitHostPort(host)
+		addr, port, err := net.SplitHostPort(host)
 
 		if err != nil {
 			// Parse didn't work, it is not a addr:port combo
@@ -81,12 +82,51 @@ func HostPortOrFile(s ...string) ([]string, error) {
 			}
 			return servers, fmt.Errorf("not an IP address or file %q: %w", host, err)
 		}
+		if port == "" {
+			// h ends in ':', fill in the default port for the transport.
+			if p := defaultPort(trans); p != "" {
+				servers = append(servers, h+p)
+				continue
+			}
+			return servers, fmt.Errorf("invalid address: %q", h)
+		}
+		if err := validatePort(port); err != nil {
+			return servers, fmt.Errorf("invalid address: %q: %w", h, err)
+		}
 		servers = append(servers, h)
 	}
 	if len(servers) == 0 {
 		return servers, ErrNoNameservers
 	}
 	return servers, nil
+}
+
+// defaultPort returns the default port of the transport, or "" when the
+// transport has no default port.
+func defaultPort(trans string) string {
+	switch trans {
+	case transport.DNS:
+		return transport.Port
+	case transport.TLS:
+		return transport.TLSPort
+	case transport.QUIC:
+		return transport.QUICPort
+	case transport.GRPC:
+		return transport.GRPCPort
+	case transport.HTTPS:
+		return transport.HTTPSPort
+	default:
+		return ""
+	}
+}
+
+// validatePort checks that p is a numeric port in the range 1-65535.
+func validatePort(p string) error {
+	n, err := strconv.Atoi(p)
+	if err != nil || n < 1 || n > 65535 {
+		return fmt.Errorf("invalid port %q", p)
+	}
+	return nil
 }
 
 // Try to open this is a file first.
@@ -121,6 +161,9 @@ func HostPort(s, defaultPort string) (string, error) {
 
 	if net.ParseIP(stripZone(addr)) == nil {
 		return "", fmt.Errorf("must specify an IP address: `%s'", addr)
+	}
+	if err := validatePort(port); err != nil {
+		return "", fmt.Errorf("invalid address `%s': %w", s, err)
 	}
 	return net.JoinHostPort(addr, port), nil
 }
