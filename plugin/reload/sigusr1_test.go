@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -96,21 +98,36 @@ func TestReloadAfterSIGUSR1(t *testing.T) {
 	// SIGUSR1 must have loaded the changed configuration itself.
 	waitForA(t, address, "192.0.2.2", 5*time.Second)
 
-	started := make(chan *caddy.Instance, 1)
+	var mu sync.Mutex
+	var started *caddy.Instance
 	caddy.RegisterEventHook("reload-sigusr1-test", func(event caddy.EventName, info any) error {
 		if event == caddy.InstanceStartupEvent {
-			started <- info.(*caddy.Instance)
+			mu.Lock()
+			started = info.(*caddy.Instance)
+			mu.Unlock()
 		}
 		return nil
 	})
 
 	// The SIGUSR1 restart purges Caddy's event hooks. A later Corefile change
 	// must still be observed by the reload plugin after the hook is restored.
+	// Caddy emits a restart's startup event only after stopping the old
+	// instance, so the hook may still see the SIGUSR1 restart first: wait for
+	// the instance that loaded the change.
 	writeCorefile("192.0.2.3")
-	select {
-	case currentInstance = <-started:
-	case <-time.After(8 * time.Second):
-		t.Fatal("Corefile change did not restart CoreDNS")
+	deadline := time.Now().Add(8 * time.Second)
+	for {
+		mu.Lock()
+		instance := started
+		mu.Unlock()
+		if instance != nil && strings.Contains(string(instance.Caddyfile().Body()), "192.0.2.3") {
+			currentInstance = instance
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Corefile change did not restart CoreDNS")
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 	waitForA(t, address, "192.0.2.3", 2*time.Second)
 }
