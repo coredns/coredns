@@ -138,6 +138,34 @@ func (t *Transport) dial(ctx context.Context, proto string, tlsDeadline time.Tim
 }
 
 func (p *Proxy) lookupDNS(ctx context.Context, state request.Request, opts Options) (*dns.Msg, net.Addr, string, error) {
+	ret, localAddr, proto, err := p.exchange(ctx, state, opts, opts.DNS0x20 && !opts.ForceTCP && !p.changesCase.Load())
+	if !errors.Is(err, errCaseChanged) {
+		return ret, localAddr, proto, err
+	}
+
+	// Either the response is spoofed, or the upstream doesn't keep the case of the name. Ask over TCP,
+	// where an off-path attacker can't spoof a response.
+	tcp := opts
+	tcp.ForceTCP = true
+	ret, localAddr, proto, err = p.exchange(ctx, state, tcp, true)
+	switch {
+	case err == nil, errors.Is(err, ErrCachedClosed):
+		return ret, localAddr, proto, err
+	case errors.Is(err, errCaseChanged):
+		// It is the upstream, so don't try this again.
+		p.changesCase.Store(true)
+		return ret, localAddr, proto, nil
+	}
+
+	// The upstream can't be asked over TCP.
+	p.changesCase.Store(true)
+	return p.exchange(ctx, state, opts, false)
+}
+
+// exchange sends the request to the upstream and returns the response. If dns0x20 is true, the case of the
+// name is randomized for UDP and if opts.ForceTCP is set, and the error is errCaseChanged if the upstream
+// returns it with another case.
+func (p *Proxy) exchange(ctx context.Context, state request.Request, opts Options, dns0x20 bool) (*dns.Msg, net.Addr, string, error) {
 	var proto string
 	switch {
 	case opts.ForceTCP: // TCP flag has precedence over UDP flag
@@ -177,6 +205,13 @@ func (p *Proxy) lookupDNS(ctx context.Context, state request.Request, opts Optio
 		proto = "tcp"
 	}
 
+	readMsg := pc.c.ReadMsg
+	if dns0x20 && wire != nil && (proto == "udp" || opts.ForceTCP) {
+		if q := randomizeCase(wire); q != nil {
+			readMsg = func() (*dns.Msg, error) { return q.readMsg(pc.c) }
+		}
+	}
+
 	// localAddr is CoreDNS's own outbound address on the upstream socket.
 	// The forward plugin reports it as the dnstap query_address (the
 	// initiator) so that query_address and response_address describe the
@@ -203,8 +238,16 @@ func (p *Proxy) lookupDNS(ctx context.Context, state request.Request, opts Optio
 	var ret *dns.Msg
 	pc.c.SetReadDeadline(time.Now().Add(p.readTimeout))
 	for {
-		ret, err = pc.c.ReadMsg()
+		ret, err = readMsg()
+		if errors.Is(err, errCaseChanged) {
+			p.transport.Yield(pc)
+			return ret, localAddr, proto, err
+		}
 		if err != nil {
+			if proto == "udp" && errors.Is(err, errOtherQuestion) {
+				continue
+			}
+
 			if p.transport.transportTypeFromConn(pc) == typeUDP &&
 				((ret == nil && errors.Is(err, dns.ErrShortRead)) ||
 					(ret != nil && ret.Id != state.Req.Id)) {

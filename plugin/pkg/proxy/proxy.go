@@ -17,6 +17,7 @@ import (
 type Proxy struct {
 	fails         uint32
 	initiallyDown atomic.Bool
+	changesCase   atomic.Bool // The upstream doesn't support DNS 0x20.
 	addr          string
 	proxyName     string
 

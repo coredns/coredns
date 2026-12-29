@@ -374,6 +374,11 @@ func parseBlock(c *caddy.Controller, f *Forward) error {
 			return c.ArgErr()
 		}
 		f.opts.PreferUDP = true
+	case "dns0x20":
+		if c.NextArg() {
+			return c.ArgErr()
+		}
+		f.opts.DNS0x20 = true
 	case "tls":
 		args := c.RemainingArgs()
 		if len(args) > 3 {

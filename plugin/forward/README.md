@@ -46,6 +46,7 @@ forward FROM TO... {
     except IGNORED_NAMES...
     force_tcp
     prefer_udp
+    dns0x20
     expire DURATION
     max_age DURATION
     max_idle_conns INTEGER
@@ -76,6 +77,11 @@ forward FROM TO... {
   (TC flag set in response) then do another attempt over TCP. In case if both `force_tcp` and
   `prefer_udp` options specified the `force_tcp` takes precedence. These options do not change an
   explicitly configured DoT, DoQ, or DoH upstream transport.
+* `dns0x20`, randomize the case of the query name in queries over UDP, and drop responses with another
+  name ([DNS 0x20](https://datatracker.ietf.org/doc/html/draft-vixie-dnsext-dns0x20-00)). This makes it
+  harder to spoof a response. The client gets the name as it was in its request. If an upstream doesn't
+  keep the case, it is asked over TCP, and no longer gets names with a random case. Don't use this
+  option with an upstream that finds a name only if it is written in lowercase.
 * `max_fails` is the number of subsequent failed health checks that are needed before considering
   an upstream to be down. If 0, the upstream will never be marked as down (nor health checked).
   Default is 2.
