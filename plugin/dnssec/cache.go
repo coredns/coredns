@@ -1,8 +1,7 @@
 package dnssec
 
 import (
-	"hash/fnv"
-	"io"
+	"hash/maphash"
 	"time"
 
 	"github.com/coredns/coredns/plugin/pkg/cache"
@@ -10,15 +9,19 @@ import (
 	"github.com/miekg/dns"
 )
 
+// seed keys the signature cache hash with a per-process random value.
+var seed = maphash.MakeSeed()
+
 // hash serializes the RRset and returns a signature cache key.
 func hash(rrs []dns.RR) uint64 {
-	h := fnv.New64()
+	var h maphash.Hash
+	h.SetSeed(seed)
 	// we need to hash the entire RRset to pick the correct sig, if the rrset
 	// changes for whatever reason we should resign.
 	// We could use wirefmt, or the string format, both create garbage when creating
 	// the hash key. And of course is a uint64 big enough?
 	for _, rr := range rrs {
-		io.WriteString(h, rr.String())
+		h.WriteString(rr.String())
 	}
 	return h.Sum64()
 }
