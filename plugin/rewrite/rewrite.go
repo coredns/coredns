@@ -47,7 +47,9 @@ func (rw Rewrite) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg
 	for _, rule := range rw.Rules {
 		respRules, result := rule.Rewrite(ctx, state)
 		if result == RewriteDone {
-			if _, ok := dns.IsDomainName(state.Req.Question[0].Name); !ok {
+			_, ok := dns.IsDomainName(state.Req.Question[0].Name)
+			ok = ok && plugin.Name(state.Req.Question[0].Name).WireLength() <= plugin.MaxNameLength
+			if !ok {
 				err := fmt.Errorf("invalid name after rewrite: %s", state.Req.Question[0].Name)
 				state.Req.Question[0] = wr.originalQuestion
 				return dns.RcodeServerFailure, err

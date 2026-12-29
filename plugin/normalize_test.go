@@ -538,6 +538,84 @@ func TestOriginsFromArgsOrServerBlock(t *testing.T) {
 	}
 }
 
+func TestNameWireLength(t *testing.T) {
+	var (
+		label63    = strings.Repeat("a", 63)
+		label64    = strings.Repeat("a", 64)
+		dddLabel63 = strings.Repeat(`\195`, 63)
+		dddLabel64 = strings.Repeat(`\195`, 64)
+	)
+	tests := []struct {
+		name string
+		want int
+	}{
+		{"", 0},
+		{".", 1},
+		{"a.", 3},
+		{"a.b.", 5},
+		{"example.org.", 13},
+		{"a.example.org.", 15},
+		{"www.example.org.", 17},
+		{"café.org.", 11},
+
+		{label63 + ".", 65},
+		{"www." + label63 + ".org.", 73},
+		{dddLabel63 + ".", 65},
+
+		{strings.Repeat(label63+".", 4), 257},
+
+		{`\065bc.`, 5},
+		{`\000.`, 3},
+		{`ex\ample.org.`, 13},
+		{`a\06b.`, 6},
+		{`foo\..org.`, 10},
+		{`foo\046.org.`, 10},
+		{`\..`, 3},
+		{`\046.`, 3},
+		{`a\\b.`, 5},
+		{`foo\\.`, 6},
+
+		{"org", 4},
+		{"example.org", 12},
+		{label63, 64},
+		{"www." + label63, 68},
+		{dddLabel63, 64},
+		{`\.`, 2},
+		{`org\.`, 5},
+		{`org\\\.`, 6},
+		{`\\`, 2},
+		{`org.\\`, 6},
+
+		// Determenistic result for invalid names.
+		{`\`, 2},
+		{`.\`, 3},
+		{`org.\`, 6},
+		{"..", 3},
+		{"...", 4},
+		{".org", 5},
+		{".org.", 6},
+		{"org..", 6},
+		{"a..org.", 8},
+		{`foo\...`, 7},
+		{label64, 65},
+		{"www." + label64, 69},
+		{label64 + ".", 66},
+		{label64 + ".org.", 70},
+		{"www." + label64 + ".org.", 74},
+		{"www." + label64 + ".", 70},
+		{dddLabel64 + ".", 66},
+		{label63 + `\..`, 66},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Name(tc.name).WireLength()
+			if got != tc.want {
+				t.Errorf("WireLength(%q) = %d, want %d", tc.name, got, tc.want)
+			}
+		})
+	}
+}
+
 var normalizeBenchmarkCases = []struct{ name, qname string }{
 	{"normalized", "www.example.org."},
 	{"rootless", "www.example.org"},

@@ -172,6 +172,28 @@ func (n Name) Equal(name string) bool {
 	return cmp == 0
 }
 
+// MaxNameLength is the maximum uncompressed length of domain name on wire in octets.
+const MaxNameLength = 255
+
+// WireLength calculates uncompressed length of name on wire.
+//
+// Quirks:
+//   - Root label is not assumed for non-FQDN names
+//   - Name is not validated: neither total nor per-label max is enforced
+//   - Calculates upper boundary for invalid names
+func (n Name) WireLength() (length int) {
+	if n == "" || n == "." {
+		return len(n)
+	}
+	for off := 0; off < len(n); length++ {
+		off++
+		if n[off-1] == '\\' {
+			off = skipEscapedByte(string(n), off)
+		}
+	}
+	return length + 1 // root label or length octet of the last label
+}
+
 type (
 	// Host represents a host from the Corefile, may contain port.
 	Host string
@@ -261,12 +283,9 @@ func SplitHostPort(s string) (hosts []string, port string, err error) {
 		}
 	}
 
-	// TODO(miek): this should take escaping into account.
-	if len(s) > 255 {
-		return nil, "", fmt.Errorf("specified zone is too long: %d > 255", len(s))
-	}
-
-	if _, ok := dns.IsDomainName(s); !ok {
+	_, ok := dns.IsDomainName(s)
+	ok = ok && Name(s).WireLength() <= MaxNameLength
+	if !ok {
 		return nil, "", fmt.Errorf("zone is not a valid domain name: %s", s)
 	}
 
@@ -384,6 +403,16 @@ func nextEscapedByte(s string, off, last int) (byte, int) {
 		}
 	}
 	return s[off], off + 1
+}
+
+func skipEscapedByte(s string, off int) (off1 int) {
+	off1 = off
+	for off1 < len(s) && s[off1]-'0' < 10 {
+		if off1++; off1 == off+3 {
+			return off1
+		}
+	}
+	return off + 1
 }
 
 // normalizeEscape ensures:

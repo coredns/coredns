@@ -120,14 +120,61 @@ func TestRegexNameMetadataValidation(t *testing.T) {
 }
 
 func TestRegexNameMetadataSkippedAndInvalid(t *testing.T) {
+	label63 := strings.Repeat("a", 63)
+	dddLabel63 := strings.Repeat(`\195`, 63)
 	for _, tc := range []struct {
 		name, qname, value, want string
 		wantErr                  bool
 	}{
 		{"missing skips stop rule", "web.example.", "", "fallback.example.", false},
 		{"nonmatch", "other.test.", "unused", "other.test.", false},
+		{"max label", "web.example.", label63, "web." + label63 + ".", false},
+		{"max escaped label", "web.example.", dddLabel63, "web." + dddLabel63 + ".", false},
+		{
+			"max name",
+			"web.example.",
+			strings.Join([]string{
+				label63,
+				label63,
+				label63,
+				strings.Repeat("a", 57),
+			}, "."),
+			strings.Join([]string{
+				"web",
+				label63,
+				label63,
+				label63,
+				strings.Repeat("a", 57),
+				"",
+			}, "."),
+			false,
+		},
 		{"invalid name", "web.example.", "invalid..name", "", true},
-		{"long label", "web.example.", strings.Repeat("a", 64), "", true},
+		{"label too long", "web.example.", label63 + "a", "", true},
+		{
+			"name too long (256)",
+			"web.example.",
+			strings.Join([]string{
+				label63,
+				label63,
+				label63,
+				strings.Repeat("a", 58),
+			}, "."),
+			"",
+			true,
+		},
+		{
+			"name too long (257)",
+			"web.example.",
+			strings.Join([]string{
+				label63,
+				label63,
+				label63,
+				strings.Repeat("a", 59),
+			}, "."),
+			"",
+			true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rule, err := newNameRule(Stop, "regex", `^([^.]+)\.example\.$`, "{1}.{test/value}.", "metadata", "answer", "auto")
