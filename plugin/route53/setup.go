@@ -78,11 +78,13 @@ func setup(c *caddy.Controller) error {
 			if dns == "" || hostedZoneID == "" {
 				return plugin.Error("route53", c.Errf("invalid zone %q", args[i]))
 			}
-			if _, ok := keyPairs[args[i]]; ok {
+			dns = plugin.Name(dns).Normalize()
+			key := dns + ":" + hostedZoneID
+			if _, ok := keyPairs[key]; ok {
 				return plugin.Error("route53", c.Errf("conflict zone %q", args[i]))
 			}
 
-			keyPairs[args[i]] = struct{}{}
+			keyPairs[key] = struct{}{}
 			keys[dns] = append(keys[dns], hostedZoneID)
 		}
 

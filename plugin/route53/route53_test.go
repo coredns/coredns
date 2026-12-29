@@ -78,6 +78,22 @@ func (fakeRoute53) ListResourceRecordSets(_ context.Context, in *route53.ListRes
 	}, nil
 }
 
+func TestNewNormalizesZoneNames(t *testing.T) {
+	r, err := New(t.Context(), fakeRoute53{}, map[string][]string{
+		"Example.ORG":  {"1234567890"},
+		"example.org.": {"1357986420"},
+	}, time.Minute)
+	if err != nil {
+		t.Fatalf("Failed to create route53: %v", err)
+	}
+	if len(r.zoneNames) != 1 || r.zoneNames[0] != "example.org." {
+		t.Fatalf("Expected one normalized zone name, got %q", r.zoneNames)
+	}
+	if got := len(r.zones["example.org."]); got != 2 {
+		t.Fatalf("Expected both hosted zones under the normalized key, got %d", got)
+	}
+}
+
 func TestRoute53(t *testing.T) {
 	ctx := t.Context()
 
