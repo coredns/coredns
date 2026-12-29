@@ -402,7 +402,7 @@ func (z *Zone) externalLookup(ctx context.Context, state request.Request, tr *tr
 	if ns, extra, ok := z.findDelegation(tr, targetName, qtype, do, elem); ok {
 		return rrs, ns, extra, Delegation
 	}
-	if elem == nil || (qtype == dns.TypeNS || qtype == dns.TypeSOA && plugin.Name(targetName).Equal(z.origin)) {
+	if elem == nil || (qtype == dns.TypeNS || qtype == dns.TypeSOA) && plugin.Name(targetName).Equal(z.origin) {
 		lookupRRs, result := z.doLookup(ctx, state, targetName, qtype)
 		rrs = append(rrs, lookupRRs...)
 		return rrs, z.authority(do, result), z.additionalProcessing(rrs, do), result
@@ -430,7 +430,7 @@ Redo:
 		if ns, extra, ok := z.findDelegation(tr, targetName, qtype, do, elem); ok {
 			return rrs, ns, extra, Delegation
 		}
-		if elem == nil || (qtype == dns.TypeNS || qtype == dns.TypeSOA && plugin.Name(targetName).Equal(z.origin)) {
+		if elem == nil || (qtype == dns.TypeNS || qtype == dns.TypeSOA) && plugin.Name(targetName).Equal(z.origin) {
 			lookupRRs, result := z.doLookup(ctx, state, targetName, qtype)
 			rrs = append(rrs, lookupRRs...)
 			return rrs, z.authority(do, result), z.additionalProcessing(rrs, do), result
@@ -445,14 +445,19 @@ Redo:
 	}
 
 	targets := elem.Type(qtype)
-	if len(targets) > 0 {
-		rrs = append(rrs, targets...)
-
+	if len(targets) == 0 {
+		ret := z.soa(do)
 		if do {
-			sigs := elem.Type(dns.TypeRRSIG)
-			sigs = rrutil.SubTypeSignature(sigs, qtype)
-			rrs = append(rrs, sigs...)
+			ret = append(ret, typeFromElem(elem, dns.TypeNSEC, do)...)
 		}
+		return rrs, ret, nil, NoData
+	}
+	rrs = append(rrs, targets...)
+
+	if do {
+		sigs := elem.Type(dns.TypeRRSIG)
+		sigs = rrutil.SubTypeSignature(sigs, qtype)
+		rrs = append(rrs, sigs...)
 	}
 
 	return rrs, z.ns(do), z.additionalProcessing(rrs, do), Success
