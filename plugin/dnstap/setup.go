@@ -81,50 +81,16 @@ func parseConfig(c *caddy.Controller) ([]*Dnstap, error) {
 		var dio *dio
 		var lstnr *listener
 
+		proto, target, err := parseEndpoint(endpoint)
+		if err != nil {
+			return nil, c.ArgErr()
+		}
 		if isListener {
-			// Incoming connection listener
-			if strings.HasPrefix(endpoint, "tls://") {
-				endpointURL, err := url.Parse(endpoint)
-				if err != nil {
-					return nil, c.ArgErr()
-				}
-				lstnr = newListener("tls", endpointURL.Host)
-				d.listener = lstnr
-			} else if strings.HasPrefix(endpoint, "tcp://") {
-				endpointURL, err := url.Parse(endpoint)
-				if err != nil {
-					return nil, c.ArgErr()
-				}
-				lstnr = newListener("tcp", endpointURL.Host)
-				d.listener = lstnr
-			} else {
-				endpoint = strings.TrimPrefix(endpoint, "unix://")
-				lstnr = newListener("unix", endpoint)
-				d.listener = lstnr
-			}
+			lstnr = newListener(proto, target)
+			d.listener = lstnr
 		} else {
-			// Outgoing connection
-			if strings.HasPrefix(endpoint, "tls://") {
-				// remote network endpoint
-				endpointURL, err := url.Parse(endpoint)
-				if err != nil {
-					return nil, c.ArgErr()
-				}
-				dio = newIO("tls", endpointURL.Host, d.MultipleQueue, d.MultipleTcpWriteBuf)
-				d.io = dio
-			} else if strings.HasPrefix(endpoint, "tcp://") {
-				// remote network endpoint
-				endpointURL, err := url.Parse(endpoint)
-				if err != nil {
-					return nil, c.ArgErr()
-				}
-				dio = newIO("tcp", endpointURL.Host, d.MultipleQueue, d.MultipleTcpWriteBuf)
-				d.io = dio
-			} else {
-				endpoint = strings.TrimPrefix(endpoint, "unix://")
-				dio = newIO("unix", endpoint, d.MultipleQueue, d.MultipleTcpWriteBuf)
-				d.io = dio
-			}
+			dio = newIO(proto, target, d.MultipleQueue, d.MultipleTcpWriteBuf)
+			d.io = dio
 		}
 
 		d.IncludeRawMessage = len(args) >= 2 && args[1] == "full"
@@ -187,6 +153,31 @@ func parseConfig(c *caddy.Controller) ([]*Dnstap, error) {
 		dnstaps = append(dnstaps, &d)
 	}
 	return dnstaps, nil
+}
+
+func hasPrefixFold(s, prefix string) bool {
+	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
+}
+
+func parseEndpoint(endpoint string) (proto, target string, err error) {
+	switch {
+	case hasPrefixFold(endpoint, "tls://"):
+		endpointURL, err := url.Parse(endpoint)
+		if err != nil {
+			return "", "", err
+		}
+		return "tls", endpointURL.Host, nil
+	case hasPrefixFold(endpoint, "tcp://"):
+		endpointURL, err := url.Parse(endpoint)
+		if err != nil {
+			return "", "", err
+		}
+		return "tcp", endpointURL.Host, nil
+	case hasPrefixFold(endpoint, "unix://"):
+		return "unix", endpoint[len("unix://"):], nil
+	default:
+		return "unix", endpoint, nil
+	}
 }
 
 func setup(c *caddy.Controller) error {

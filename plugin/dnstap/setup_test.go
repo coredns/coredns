@@ -86,6 +86,14 @@ func TestConfig(t *testing.T) {
 			{endpoint: "remote.example.com:6000", full: true, proto: "tcp", identity: []byte(hostname), version: []byte("-"), isListener: false, multipleTcpWriteBuf: 1, multipleQueue: 1},
 			{endpoint: "127.0.0.1:6001", full: false, proto: "tcp", identity: []byte(hostname), version: []byte("-"), isListener: true},
 		}},
+
+		// Case-insensitive scheme matching with host/path case preservation
+		{"dnstap TCP://Remote.Example.COM:6000", false, []results{{endpoint: "Remote.Example.COM:6000", full: false, proto: "tcp", identity: []byte(hostname), version: []byte("-"), multipleTcpWriteBuf: 1, multipleQueue: 1}}},
+		{"dnstap Tls://Tls.Example.COM:6000", false, []results{{endpoint: "Tls.Example.COM:6000", full: false, proto: "tls", identity: []byte(hostname), version: []byte("-"), multipleTcpWriteBuf: 1, multipleQueue: 1}}},
+		{"dnstap UNIX:///Tmp/Dnstap.Sock", false, []results{{endpoint: "/Tmp/Dnstap.Sock", full: false, proto: "unix", identity: []byte(hostname), version: []byte("-"), multipleTcpWriteBuf: 1, multipleQueue: 1}}},
+		{"dnstap listen Tcp://127.0.0.1:6000", false, []results{{endpoint: "127.0.0.1:6000", full: false, proto: "tcp", identity: []byte(hostname), version: []byte("-"), isListener: true}}},
+		{"dnstap listen TLS://Listen.Example.COM:6000", false, []results{{endpoint: "Listen.Example.COM:6000", full: false, proto: "tls", identity: []byte(hostname), version: []byte("-"), isListener: true}}},
+		{"dnstap listen Unix:///Var/Run/Dnstap.Sock", false, []results{{endpoint: "/Var/Run/Dnstap.Sock", full: false, proto: "unix", identity: []byte(hostname), version: []byte("-"), isListener: true}}},
 	}
 	for i, tc := range tests {
 		c := caddy.NewTestController("dns", tc.in)
