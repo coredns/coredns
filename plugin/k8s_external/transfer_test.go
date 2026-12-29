@@ -20,6 +20,49 @@ func TestImplementsTransferer(t *testing.T) {
 	}
 }
 
+func TestImplementsIXFRTransferer(t *testing.T) {
+	var e plugin.Handler = &External{}
+	_, ok := e.(transfer.IXFRTransferer)
+	if !ok {
+		t.Error("IXFRTransferer not implemented")
+	}
+}
+
+func TestTransferIXFRSerialZero(t *testing.T) {
+	newExternal := func(serial uint32) *External {
+		k := kubernetes.New([]string{"cluster.local."})
+		k.Namespaces = map[string]struct{}{"testns": {}}
+		k.APIConn = &external{}
+
+		e := New()
+		e.Zones = []string{"example.com."}
+		e.headless = true
+		e.externalFunc = k.External
+		e.externalAddrFunc = externalAddress
+		e.externalSerialFunc = func(string) uint32 { return serial }
+		e.externalServicesFunc = k.ExternalServices
+		return e
+	}
+	collect := func(t *testing.T, e *External, serial uint32) []dns.RR {
+		t.Helper()
+		ch, err := e.TransferIXFR("example.com.", serial)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var records []dns.RR
+		for rrs := range ch {
+			records = append(records, rrs...)
+		}
+		return records
+	}
+	if records := collect(t, newExternal(0), 0); len(records) != 1 || records[0].Header().Rrtype != dns.TypeSOA {
+		t.Fatalf("expected a single SOA when serials match at zero, got %d records", len(records))
+	}
+	if records := collect(t, newExternal(5), 0); len(records) <= 1 {
+		t.Fatalf("expected a full transfer for an older serial zero, got %d records", len(records))
+	}
+}
+
 func TestTransferAXFR(t *testing.T) {
 	k := kubernetes.New([]string{"cluster.local."})
 	k.Namespaces = map[string]struct{}{"testns": {}}

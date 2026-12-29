@@ -4,7 +4,10 @@ import (
 	"testing"
 
 	"github.com/coredns/coredns/plugin/file"
+	"github.com/coredns/coredns/plugin/transfer"
 )
+
+var _ transfer.IXFRTransferer = Auto{}
 
 func TestAutoNotify(t *testing.T) {
 	t.Parallel()

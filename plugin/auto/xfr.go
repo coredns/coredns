@@ -18,6 +18,18 @@ func (a Auto) Transfer(zone string, serial uint32) (<-chan []dns.RR, error) {
 	return z.Transfer(serial)
 }
 
+// TransferIXFR implements the transfer.IXFRTransferer interface.
+func (a Auto) TransferIXFR(zone string, serial uint32) (<-chan []dns.RR, error) {
+	a.RLock()
+	z, ok := a.Z[zone]
+	a.RUnlock()
+
+	if !ok || z == nil {
+		return nil, transfer.ErrNotAuthoritative
+	}
+	return z.TransferIXFR(serial)
+}
+
 // Notify sends notifies for all zones with secondaries configured with the transfer plugin
 func (a Auto) Notify() error {
 	var err error

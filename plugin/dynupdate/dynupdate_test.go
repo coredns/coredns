@@ -20,6 +20,8 @@ import (
 	"github.com/miekg/dns"
 )
 
+var _ transfer.IXFRTransferer = (*DynUpdate)(nil)
+
 const (
 	testZone = "example.org."
 	testKey  = "update-key.example.org."
