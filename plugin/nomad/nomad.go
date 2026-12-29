@@ -25,11 +25,12 @@ var (
 type Nomad struct {
 	Next plugin.Handler
 
-	ttl     uint32
-	Zone    string
-	clients []*api.Client
-	current int
-	filter  string
+	ttl       uint32
+	Zone      string
+	clients   []*api.Client
+	current   int
+	filter    string
+	namespace string
 }
 
 func (n *Nomad) Name() string {
@@ -48,12 +49,20 @@ func (n Nomad) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (
 		return plugin.NextOrFailure(n.Name(), n.Next, ctx, w, r)
 	}
 
+	// A configured namespace scopes this plugin instance to that namespace, taking
+	// precedence over whatever namespace the query name encodes. Query names must
+	// still carry a namespace segment (the zone format requires it), but it's
+	// otherwise ignored once a namespace is configured.
+	if n.namespace != "" {
+		namespace = n.namespace
+	}
+
 	m, header := initializeMessage(state, n.ttl)
 
 	svcRegistrations, _, err := fetchServiceRegistrations(n, serviceName, namespace)
 	if err != nil {
 		log.Warning(err)
-		return handleServiceLookupError(ctx, w, m, namespace)
+		return handleServiceLookupError(ctx, namespace, err)
 	}
 
 	if len(svcRegistrations) == 0 {
@@ -107,9 +116,10 @@ func fetchServiceRegistrations(n Nomad, serviceName, namespace string) ([]*api.S
 	return nc.Services().Get(serviceName, (&api.QueryOptions{Namespace: namespace, Filter: n.filter}))
 }
 
-func handleServiceLookupError(ctx context.Context, w dns.ResponseWriter, m *dns.Msg, namespace string) (int, error) {
-	m.Rcode = dns.RcodeSuccess
-	err := w.WriteMsg(m)
+// handleServiceLookupError counts a failed Nomad lookup. It writes no reply:
+// the server answers SERVFAIL for the returned rcode. The error is returned too,
+// so that the cache plugin can store the failure.
+func handleServiceLookupError(ctx context.Context, namespace string, err error) (int, error) {
 	requestFailedCount.WithLabelValues(metrics.WithServer(ctx), namespace).Inc()
 	return dns.RcodeServerFailure, err
 }
@@ -118,7 +128,9 @@ func addServiceResponses(m *dns.Msg, svcRegistrations []*api.ServiceRegistration
 	for _, s := range svcRegistrations {
 		addr := net.ParseIP(s.Address)
 		if addr == nil {
-			return fmt.Errorf("error parsing IP address")
+			// One bad registration must not hide the healthy ones.
+			log.Warningf("Skipping %q registration with non-IP address %q", s.ServiceName, s.Address)
+			continue
 		}
 
 		switch qtype {
@@ -138,8 +150,8 @@ func addServiceResponses(m *dns.Msg, svcRegistrations []*api.ServiceRegistration
 				return err
 			}
 		default:
-			m.Rcode = dns.RcodeNotImplemented
-			return fmt.Errorf("query type not implemented")
+			// The name exists, there are just no records of this type: NODATA.
+			return nil
 		}
 	}
 	return nil

@@ -178,9 +178,9 @@ func (s *serialErr) Error() string {
 // If serial >= 0 it will reload the zone, if the SOA hasn't changed
 // it returns an error indicating nothing was read.
 func Parse(f io.Reader, origin, fileName string, serial int64) (*Zone, error) {
-	zp := dns.NewZoneParser(f, dns.Fqdn(origin), fileName)
-	zp.SetIncludeAllowed(true)
 	z := NewZone(origin, fileName)
+	zp := dns.NewZoneParser(f, z.origin, fileName)
+	zp.SetIncludeAllowed(true)
 
 	if z.ReloadByMtime {
 		fi, err := os.Stat(fileName)
@@ -193,7 +193,7 @@ func Parse(f io.Reader, origin, fileName string, serial int64) (*Zone, error) {
 	seenSOA := false
 	for rr, ok := zp.Next(); ok; rr, ok = zp.Next() {
 		if s, ok := rr.(*dns.SOA); ok {
-			if dns.CanonicalName(canonicalEscape(s.Hdr.Name)) != dns.CanonicalName(canonicalEscape(z.origin)) {
+			if !plugin.Name(s.Hdr.Name).Equal(z.origin) {
 				return nil, fmt.Errorf("file %q has SOA owner %s that does not match origin %s", fileName, s.Hdr.Name, z.origin)
 			}
 			if !seenSOA {

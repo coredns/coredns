@@ -112,6 +112,9 @@ kubernetes [ZONES...] {
   the query. If **[ZONES...]** is omitted, then fallthrough happens for all zones for which the plugin
   is authoritative. If specific zones are listed (for example `in-addr.arpa` and `ip6.arpa`), then only
   queries for those zones will be subject to fallthrough.
+  For A and AAAA queries following an `ExternalName` service, this also applies to a missing
+  in-cluster CNAME target. The target name must match a fallthrough zone; existing targets with
+  no records of the requested type (NODATA) do not fall through.
 * `ignore empty_service` returns NXDOMAIN for services without any ready endpoint addresses (e.g., ready pods).
   This allows the querying pod to continue searching for the service in the search path.
   The search path could, for example, include another Kubernetes cluster.
@@ -231,6 +234,15 @@ Kubernetes API.
 
 This plugin creates PTR records for every Pod selected by a Service. If a given Pod is selected by more than
 one Service a separate PTR record will exist for each Service selecting it.
+
+## EndpointSlice Address Types
+
+Endpoint records are served from EndpointSlices of address type `IPv4` and `IPv6` only. The
+[Kubernetes EndpointSlice API reference](https://kubernetes.io/docs/reference/kubernetes-api/discovery/endpoint-slice-v1/)
+documents `FQDN` as deprecated, defines no semantics for it, and states that kube-proxy only processes
+`IPv4` and `IPv6` slices. An FQDN slice carries names chosen by whoever wrote it rather than addresses,
+and the plugin publishes no records for it. A `CNAME` target for a Service is expressed with a Service
+of type `ExternalName`.
 
 ## Examples
 

@@ -1,9 +1,9 @@
 package object
 
 import (
-	"errors"
 	"fmt"
 	"maps"
+	"slices"
 
 	api "k8s.io/api/core/v1"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -14,15 +14,19 @@ import (
 type Pod struct {
 	// Don't add new fields to this struct without talking to the CoreDNS maintainers.
 	Version   string
-	PodIP     string
+	PodIPs    []string
 	Name      string
 	Namespace string
 	Labels    map[string]string
+	// Terminating is set once the pod has a deletion timestamp. The pod keeps
+	// its IPs until it is deleted, but a newer pod may already hold them.
+	Terminating bool
+	// HostNetwork is set for pods in the node's network namespace. They all
+	// hold the node's IP, so sharing it does not mean the IP was reused.
+	HostNetwork bool
 
 	*Empty
 }
-
-var errPodTerminating = errors.New("pod terminating")
 
 // ToPod converts an api.Pod to a *Pod.
 func ToPod(obj meta.Object) (meta.Object, error) {
@@ -30,18 +34,23 @@ func ToPod(obj meta.Object) (meta.Object, error) {
 	if !ok {
 		return nil, fmt.Errorf("unexpected object %v", obj)
 	}
-	pod := &Pod{
-		Version:   apiPod.GetResourceVersion(),
-		PodIP:     apiPod.Status.PodIP,
-		Namespace: apiPod.GetNamespace(),
-		Name:      apiPod.GetName(),
-		Labels:    apiPod.GetLabels(),
+	var podIPs []string
+	// The pod watch already filters out terminal pods, but a completed pod's
+	// IPs may be reused by a newer pod, so never index them if one gets here.
+	if apiPod.Status.Phase != api.PodSucceeded && apiPod.Status.Phase != api.PodFailed {
+		podIPs = make([]string, len(apiPod.Status.PodIPs))
+		for i, pip := range apiPod.Status.PodIPs {
+			podIPs[i] = pip.IP
+		}
 	}
-	t := apiPod.DeletionTimestamp
-	if t != nil && !(*t).Time.IsZero() {
-		// if the pod is in the process of termination, return an error so it can be ignored
-		// during add/update event processing
-		return pod, errPodTerminating
+	pod := &Pod{
+		Version:     apiPod.GetResourceVersion(),
+		PodIPs:      podIPs,
+		Namespace:   apiPod.GetNamespace(),
+		Name:        apiPod.GetName(),
+		Labels:      apiPod.GetLabels(),
+		Terminating: !apiPod.DeletionTimestamp.IsZero(),
+		HostNetwork: apiPod.Spec.HostNetwork,
 	}
 
 	*apiPod = api.Pod{}
@@ -55,11 +64,13 @@ var _ runtime.Object = &Pod{}
 func (p *Pod) DeepCopyObject() runtime.Object {
 	p1 := &Pod{
 		Version:   p.Version,
-		PodIP:     p.PodIP,
+		PodIPs:    slices.Clone(p.PodIPs),
 		Namespace: p.Namespace,
 		Name:      p.Name,
 		// maps.Clone returns nil for a nil map, so an unlabelled pod stays unlabelled.
-		Labels: maps.Clone(p.Labels),
+		Labels:      maps.Clone(p.Labels),
+		Terminating: p.Terminating,
+		HostNetwork: p.HostNetwork,
 	}
 	return p1
 }

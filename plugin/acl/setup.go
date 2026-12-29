@@ -97,6 +97,9 @@ func parse(c *caddy.Controller) (ACL, error) {
 						}
 						qtype, ok := dns.StringToType[token]
 						if !ok {
+							qtype, ok = dns.StringToType[strings.ToUpper(token)]
+						}
+						if !ok {
 							return a, c.Errf("unexpected token %q; expect legal QTYPE", token)
 						}
 						p.qtypes[qtype] = struct{}{}

@@ -457,3 +457,53 @@ func TestCloudDNSConcurrentLookupNameCache(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// A record that can't be parsed (e.g. a Cloud DNS specific type such as
+// ALIAS) must only be skipped, the rest of the zone must still be loaded.
+func TestUpdateZoneFromRRSSkipsUnparsableRecord(t *testing.T) {
+	rrs := &gcp.ResourceRecordSetsListResponse{
+		Rrsets: []*gcp.ResourceRecordSet{
+			{
+				Name:    "example.org.",
+				Ttl:     300,
+				Type:    "A",
+				Rrdatas: []string{"1.2.3.4"},
+			},
+			{
+				Name:    "example.org.",
+				Ttl:     300,
+				Type:    "ALIAS",
+				Rrdatas: []string{"lb.example.net."},
+			},
+			{
+				Name:    "example.org.",
+				Ttl:     300,
+				Type:    "SOA",
+				Rrdatas: []string{"ns-cloud-c1.googledomains.com. cloud-dns-hostmaster.google.com. 1 21600 300 259200 300"},
+			},
+			{
+				Name:    "www.example.org.",
+				Ttl:     300,
+				Type:    "A",
+				Rrdatas: []string{"not-an-ip", "5.6.7.8"},
+			},
+		},
+	}
+
+	z := file.NewZone("example.org.", "")
+	updateZoneFromRRS(rrs, z)
+
+	if z.SOA == nil {
+		t.Error("Expected SOA record after an unparsable record to be loaded, got none")
+	}
+	if _, ok := z.Search("example.org."); !ok {
+		t.Error("Expected example.org. to be loaded, but it was not found")
+	}
+	elem, ok := z.Search("www.example.org.")
+	if !ok {
+		t.Fatal("Expected www.example.org. after an unparsable record to be loaded, but it was not found")
+	}
+	if x := len(elem.All()); x != 1 {
+		t.Errorf("Expected 1 record for www.example.org., got %d", x)
+	}
+}

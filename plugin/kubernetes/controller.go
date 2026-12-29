@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -26,7 +28,6 @@ import (
 
 const (
 	podIPIndex                  = "PodIP"
-	svcNameNamespaceIndex       = "ServiceNameNamespace"
 	svcIPIndex                  = "ServiceIP"
 	svcExtIPIndex               = "ServiceExternalIP"
 	epNameNamespaceIndex        = "EndpointNameNamespace"
@@ -144,6 +145,8 @@ func newdnsController(_ context.Context, kubeClient kubernetes.Interface, mcsCli
 		multiclusterZones: opts.multiclusterZones,
 	}
 
+	epHandler := object.LatencyHandler(cache.ResourceEventHandlerFuncs{AddFunc: dns.Add, UpdateFunc: dns.Update, DeleteFunc: dns.Delete}, dns.SvcIndex)
+
 	dns.svcLister, dns.svcController = object.NewIndexerInformer(
 		cache.ToListWatcherWithWatchListSemantics(
 			&cache.ListWatch{
@@ -154,8 +157,8 @@ func newdnsController(_ context.Context, kubeClient kubernetes.Interface, mcsCli
 		),
 		&api.Service{},
 		cache.ResourceEventHandlerFuncs{AddFunc: dns.Add, UpdateFunc: dns.Update, DeleteFunc: dns.Delete},
-		cache.Indexers{svcNameNamespaceIndex: svcNameNamespaceIndexFunc, svcIPIndex: svcIPIndexFunc, svcExtIPIndex: svcExtIPIndexFunc},
-		object.DefaultProcessor(object.ToService, nil),
+		cache.Indexers{svcIPIndex: svcIPIndexFunc, svcExtIPIndex: svcExtIPIndexFunc},
+		object.ToService,
 	)
 
 	podLister, podController := object.NewIndexerInformer(
@@ -169,7 +172,7 @@ func newdnsController(_ context.Context, kubeClient kubernetes.Interface, mcsCli
 		&api.Pod{},
 		cache.ResourceEventHandlerFuncs{AddFunc: dns.Add, UpdateFunc: dns.Update, DeleteFunc: dns.Delete},
 		cache.Indexers{podIPIndex: podIPIndexFunc},
-		object.DefaultProcessor(object.ToPod, nil),
+		object.ToPod,
 	)
 	dns.podLister = podLister
 	if opts.initPodCache {
@@ -189,9 +192,9 @@ func newdnsController(_ context.Context, kubeClient kubernetes.Interface, mcsCli
 			kubeClient,
 		),
 		&discovery.EndpointSlice{},
-		cache.ResourceEventHandlerFuncs{AddFunc: dns.Add, UpdateFunc: dns.Update, DeleteFunc: dns.Delete},
+		epHandler,
 		cache.Indexers{epNameNamespaceIndex: epNameNamespaceIndexFunc, epIPIndex: epIPIndexFunc},
-		object.DefaultProcessor(epTransform, dns.EndpointSliceLatencyRecorder()),
+		epTransform,
 	)
 	dns.epLister = epLister
 	if opts.initEndpointsCache {
@@ -209,7 +212,7 @@ func newdnsController(_ context.Context, kubeClient kubernetes.Interface, mcsCli
 		&api.Namespace{},
 		cache.ResourceEventHandlerFuncs{},
 		cache.Indexers{},
-		object.DefaultProcessor(object.ToNamespace, nil),
+		object.ToNamespace,
 	)
 
 	if len(opts.multiclusterZones) > 0 {
@@ -228,9 +231,9 @@ func newdnsController(_ context.Context, kubeClient kubernetes.Interface, mcsCli
 				kubeClient,
 			),
 			&discovery.EndpointSlice{},
-			cache.ResourceEventHandlerFuncs{AddFunc: dns.Add, UpdateFunc: dns.Update, DeleteFunc: dns.Delete},
+			epHandler,
 			cache.Indexers{mcEpNameNamespaceIndex: mcEpNameNamespaceIndexFunc},
-			object.DefaultProcessor(object.EndpointSliceToMultiClusterEndpoints, dns.EndpointSliceLatencyRecorder()),
+			object.EndpointSliceToMultiClusterEndpoints,
 		)
 		dns.svcImportLister, dns.svcImportController = object.NewIndexerInformer(
 			cache.ToListWatcherWithWatchListSemantics(
@@ -243,27 +246,11 @@ func newdnsController(_ context.Context, kubeClient kubernetes.Interface, mcsCli
 			&mcs.ServiceImport{},
 			cache.ResourceEventHandlerFuncs{AddFunc: dns.Add, UpdateFunc: dns.Update, DeleteFunc: dns.Delete},
 			cache.Indexers{svcImportNameNamespaceIndex: svcImportNameNamespaceIndexFunc},
-			object.DefaultProcessor(object.ToServiceImport, nil),
+			object.ToServiceImport,
 		)
 	}
 
 	return &dns
-}
-
-func (dns *dnsControl) EndpointsLatencyRecorder() *object.EndpointLatencyRecorder {
-	return &object.EndpointLatencyRecorder{
-		ServiceFunc: func(o meta.Object) []*object.Service {
-			return dns.SvcIndex(object.ServiceKey(o.GetName(), o.GetNamespace()))
-		},
-	}
-}
-
-func (dns *dnsControl) EndpointSliceLatencyRecorder() *object.EndpointLatencyRecorder {
-	return &object.EndpointLatencyRecorder{
-		ServiceFunc: func(o meta.Object) []*object.Service {
-			return dns.SvcIndex(object.ServiceKey(o.GetLabels()[discovery.LabelServiceName], o.GetNamespace()))
-		},
-	}
 }
 
 func podIPIndexFunc(obj any) ([]string, error) {
@@ -271,7 +258,9 @@ func podIPIndexFunc(obj any) ([]string, error) {
 	if !ok {
 		return nil, errObj
 	}
-	return []string{p.PodIP}, nil
+	idx := make([]string, len(p.PodIPs))
+	copy(idx, p.PodIPs)
+	return idx, nil
 }
 
 func svcIPIndexFunc(obj any) ([]string, error) {
@@ -292,14 +281,6 @@ func svcExtIPIndexFunc(obj any) ([]string, error) {
 	idx := make([]string, len(svc.ExternalIPs))
 	copy(idx, svc.ExternalIPs)
 	return idx, nil
-}
-
-func svcNameNamespaceIndexFunc(obj any) ([]string, error) {
-	s, ok := obj.(*object.Service)
-	if !ok {
-		return nil, errObj
-	}
-	return []string{s.Index}, nil
 }
 
 func epNameNamespaceIndexFunc(obj any) ([]string, error) {
@@ -547,20 +528,23 @@ func (dns *dnsControl) PodIndex(ip string) (pods []*object.Pod) {
 	return pods
 }
 
-func (dns *dnsControl) SvcIndex(idx string) (svcs []*object.Service) {
-	os, err := dns.svcLister.ByIndex(svcNameNamespaceIndex, idx)
-	if err != nil {
+// SvcIndex returns the Service with the key idx, as built by object.ServiceKey.
+// A Service's name and namespace identify it, so it is looked up by its store
+// key instead of through an index of its own.
+func (dns *dnsControl) SvcIndex(idx string) []*object.Service {
+	name, namespace, ok := strings.Cut(idx, ".")
+	if !ok {
 		return nil
 	}
-	svcs = make([]*object.Service, 0, len(os))
-	for _, o := range os {
-		s, ok := o.(*object.Service)
-		if !ok {
-			continue
-		}
-		svcs = append(svcs, s)
+	o, exists, err := dns.svcLister.GetByKey(namespace + "/" + name)
+	if err != nil || !exists {
+		return nil
 	}
-	return svcs
+	s, ok := o.(*object.Service)
+	if !ok {
+		return nil
+	}
+	return []*object.Service{s}
 }
 
 func (dns *dnsControl) SvcIndexReverse(ip string) (svcs []*object.Service) {
@@ -767,16 +751,16 @@ func subsetsEquivalent(sa, sb object.EndpointSubset) bool {
 }
 
 // podModified checks if an update to a pod changes anything that is visible in
-// DNS. Pod records and the pod IP index only depend on the pod IP, so all
-// other pod status churn (conditions, container statuses, labels) does not
-// need to bump the zone serial.
+// DNS. Pod records only depend on the pod IP and on whether the pod is
+// terminating (see ipOwners), so all other pod status churn (conditions,
+// container statuses, labels) does not need to bump the zone serial.
 func podModified(oldObj, newObj any) bool {
 	oldPod, okOld := oldObj.(*object.Pod)
 	newPod, okNew := newObj.(*object.Pod)
 	if !okOld || !okNew {
 		return true
 	}
-	return oldPod.PodIP != newPod.PodIP
+	return !slices.Equal(oldPod.PodIPs, newPod.PodIPs) || oldPod.Terminating != newPod.Terminating
 }
 
 // endpointsEquivalent checks if the update to an endpoint is something

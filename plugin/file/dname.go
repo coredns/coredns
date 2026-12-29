@@ -1,6 +1,7 @@
 package file
 
 import (
+	"github.com/coredns/coredns/plugin"
 	"github.com/coredns/coredns/plugin/pkg/dnsutil"
 
 	"github.com/miekg/dns"
@@ -10,7 +11,7 @@ import (
 // assuming the QTYPE of the query is not DNAME. It returns an empty
 // string if there is no match.
 func substituteDNAME(qname, owner, target string) string {
-	if dns.IsSubDomain(owner, qname) && qname != owner {
+	if plugin.Name(owner).Contains(qname) {
 		labels := dns.SplitDomainName(qname)
 		labels = append(labels[0:len(labels)-dns.CountLabel(owner)], dns.SplitDomainName(target)...)
 

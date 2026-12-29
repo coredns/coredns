@@ -46,7 +46,8 @@ func deepCopyCases() []struct {
 			}},
 			Ports: []EndpointPort{{Port: 80, Name: "http", Protocol: "tcp"}},
 		}},
-		Zones: map[string]string{"172.0.0.1": "us-east-1a"},
+		Zones:                 map[string]string{"172.0.0.1": "us-east-1a"},
+		LastChangeTriggerTime: 1793534400000000000,
 	}
 
 	return []struct {
@@ -54,22 +55,24 @@ func deepCopyCases() []struct {
 		obj  runtime.Object
 	}{
 		{"Pod", &Pod{
-			Version:   "1",
-			PodIP:     "10.244.0.1",
-			Name:      "pod1",
-			Namespace: "testns",
-			Labels:    map[string]string{"app": "nginx", "tier": "frontend"},
+			Version:     "1",
+			PodIPs:      []string{"10.244.0.1", "fd00::1"},
+			Name:        "pod1",
+			Namespace:   "testns",
+			Labels:      map[string]string{"app": "nginx", "tier": "frontend"},
+			Terminating: true,
+			HostNetwork: true,
 		}},
 		{"Endpoints", endpoints},
 		{"MultiClusterEndpoints", &MultiClusterEndpoints{
-			Endpoints: *endpoints,
-			ClusterId: "cluster1",
+			Endpoints:    *endpoints,
+			ClusterId:    "cluster1",
+			ServiceIndex: "svc1.testns",
 		}},
 		{"Service", &Service{
 			Version:      "1",
 			Name:         "svc1",
 			Namespace:    "testns",
-			Index:        ServiceKey("svc1", "testns"),
 			ClusterIPs:   []string{"10.0.0.1"},
 			Type:         api.ServiceTypeClusterIP,
 			ExternalName: "coredns.io",
@@ -196,7 +199,7 @@ func TestDeepCopyObjectIsDeep(t *testing.T) {
 // Nil maps and slices must stay nil rather than becoming empty, so a round trip does
 // not change how a value compares.
 func TestDeepCopyObjectPreservesNilLabels(t *testing.T) {
-	pod := &Pod{Version: "1", PodIP: "10.244.0.1", Name: "pod1", Namespace: "testns"}
+	pod := &Pod{Version: "1", PodIPs: []string{"10.244.0.1"}, Name: "pod1", Namespace: "testns"}
 	cp := pod.DeepCopyObject().(*Pod)
 	if cp.Labels != nil {
 		t.Errorf("nil Labels became %#v after a round trip", cp.Labels)

@@ -15,6 +15,9 @@ var (
 	cityDBPath    = filepath.Join(fixturesDir, "GeoLite2-City.mmdb")
 	asnDBPath     = filepath.Join(fixturesDir, "GeoLite2-ASN.mmdb")
 	unknownDBPath = filepath.Join(fixturesDir, "GeoLite2-UnknownDbType.mmdb")
+
+	asnIPv4DBPath           = filepath.Join(fixturesDir, "GeoLite2-ASN-IPv4.mmdb")
+	asnIPv6NoAliasingDBPath = filepath.Join(fixturesDir, "GeoLite2-ASN-IPv6-NoIPv4Aliasing.mmdb")
 )
 
 func TestProbingIP(t *testing.T) {

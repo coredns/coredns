@@ -3,6 +3,7 @@ package loadbalance
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"crypto/md5" // #nosec G501 -- used only as a checksum for file change detection (not for security).
 	"errors"
 	"fmt"
@@ -11,7 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -112,6 +113,10 @@ func createWeightedFuncs(weightFileName string,
 
 // Apply weighted round robin policy to the answer
 func (w *weightedRR) weightedRoundRobin(in []dns.RR) []dns.RR {
+	if len(in) <= 1 {
+		return in
+	}
+
 	cname := []dns.RR{}
 	address := []dns.RR{}
 	mx := []dns.RR{}
@@ -134,7 +139,12 @@ func (w *weightedRR) weightedRoundRobin(in []dns.RR) []dns.RR {
 		return in
 	}
 
-	w.setTopRecord(address)
+	if len(address) > 1 {
+		w.setTopRecord(address)
+	}
+	if len(address) == len(in) {
+		return address
+	}
 
 	out := append(cname, rest...)
 	out = append(out, address...)
@@ -180,7 +190,7 @@ func (w *weightedRR) topAddressIndex(address []dns.RR) int {
 		case dns.TypeAAAA:
 			ip = ar.(*dns.AAAA).AAAA
 		}
-		ws := w.domains[ar.Header().Name]
+		ws := w.domains[dns.CanonicalName(ar.Header().Name)]
 		for _, w := range ws {
 			if w.address.Equal(ip) {
 				wa.weight = w.value
@@ -191,8 +201,8 @@ func (w *weightedRR) topAddressIndex(address []dns.RR) int {
 	}
 
 	// Select the first (top) IP
-	sort.Slice(weightedAddr, func(i, j int) bool {
-		return weightedAddr[i].weight > weightedAddr[j].weight
+	slices.SortFunc(weightedAddr, func(a, b waddress) int {
+		return cmp.Compare(b.weight, a.weight)
 	})
 	v := w.randUint(wsum)
 	var psum uint
@@ -288,12 +298,7 @@ func (w *weightedRR) parseWeights(scanner *bufio.Scanner) (map[string]weights, e
 				return nil, fmt.Errorf("wrong domain name:\"%s\" in weight file %s. (Maybe a missing weight value?)",
 					fields[0], w.fileName)
 			}
-			dname = fields[0]
-
-			// add the root domain if it is missing
-			if dname[len(dname)-1] != '.' {
-				dname += "."
-			}
+			dname = dns.CanonicalName(fields[0])
 			var ok bool
 			ws, ok = domains[dname]
 			if !ok {

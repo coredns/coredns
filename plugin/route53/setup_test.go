@@ -6,6 +6,7 @@ import (
 
 	"github.com/coredns/caddy"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/route53"
 )
@@ -84,5 +85,30 @@ func TestSetupRoute53(t *testing.T) {
 		if err := setup(c); (err == nil) == test.expectedError {
 			t.Errorf("Unexpected errors: %v", err)
 		}
+	}
+}
+
+func TestSetupRoute53Endpoint(t *testing.T) {
+	const endpoint = "https://localhost:4566"
+
+	var opts route53.Options
+	oldF := f
+	defer func() { f = oldF }()
+	f = func(_ context.Context, _ []func(*config.LoadOptions) error, clientOpts []func(*route53.Options)) (route53Client, error) {
+		for _, o := range clientOpts {
+			o(&opts)
+		}
+		return fakeRoute53{}, nil
+	}
+
+	c := caddy.NewTestController("dns", `route53 example.org:12345678 {
+    aws_endpoint `+endpoint+`
+    refresh 5m
+}`)
+	if err := setup(c); err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	if got := aws.ToString(opts.BaseEndpoint); got != endpoint {
+		t.Errorf("Expected endpoint %q, got %q", endpoint, got)
 	}
 }

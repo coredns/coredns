@@ -109,7 +109,7 @@ func TestLookupSVCB(t *testing.T) {
 }
 
 func TestSVCBTargetNormalization(t *testing.T) {
-	// Zone with mixed-case SVCB target — should be lowercased on insert
+	// Zone with mixed-case SVCB target — served as written
 	const dbMixedCase = `
 $TTL 30M
 $ORIGIN example.com.
@@ -145,11 +145,11 @@ _foo	IN SVCB 1 SVC.Example.COM. alpn=h2
 	if !ok {
 		t.Fatalf("Expected SVCB record, got %T", resp.Answer[0])
 	}
-	if svcb.Target != "svc.example.com." {
-		t.Errorf("Expected lowercased target %q, got %q", "svc.example.com.", svcb.Target)
+	if svcb.Target != "SVC.Example.COM." {
+		t.Errorf("Expected target as written %q, got %q", "SVC.Example.COM.", svcb.Target)
 	}
 
-	// Verify additional section contains glue (target was normalized so lookup works)
+	// Verify additional section contains glue (target matched regardless of case)
 	if len(resp.Extra) != 1 {
 		t.Fatalf("Expected 1 extra record (A glue), got %d", len(resp.Extra))
 	}

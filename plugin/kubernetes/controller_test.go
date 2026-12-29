@@ -74,6 +74,36 @@ func BenchmarkController(b *testing.B) {
 	}
 }
 
+func TestSvcIndex(t *testing.T) {
+	ctx := context.Background()
+	k := kubernetesWithFakeClient(ctx, "10.0.0.0/30", false, "all")
+
+	go k.APIConn.Run()
+	defer k.APIConn.Stop()
+	for !k.APIConn.HasSynced() {
+		time.Sleep(time.Millisecond)
+	}
+
+	tests := []struct {
+		idx  string
+		want string
+	}{
+		{object.ServiceKey("svc1", "testns"), "svc1"},
+		{object.ServiceKey("svc1", "otherns"), ""},
+		{object.ServiceKey("missing", "testns"), ""},
+		{"svc1", ""},
+	}
+	for _, tc := range tests {
+		svcs := k.APIConn.SvcIndex(tc.idx)
+		switch {
+		case tc.want == "" && len(svcs) != 0:
+			t.Errorf("SvcIndex(%q) = %v, want none", tc.idx, svcs)
+		case tc.want != "" && (len(svcs) != 1 || svcs[0].Name != tc.want || svcs[0].Namespace != "testns"):
+			t.Errorf("SvcIndex(%q) = %v, want %s in testns", tc.idx, svcs, tc.want)
+		}
+	}
+}
+
 func TestEndpointsDisabled(t *testing.T) {
 	ctx := context.Background()
 	k := kubernetesWithFakeClient(ctx, "10.0.0.0/30", false, "headless")
@@ -145,7 +175,12 @@ func generateEndpointSlices(cidr string, svcType string, client kubernetes.Inter
 	port := int32(80)
 	protocol := api.Protocol("tcp")
 	name := "http"
+	addressType := discovery.AddressTypeIPv4
+	if ip.To4() == nil {
+		addressType = discovery.AddressTypeIPv6
+	}
 	eps := &discovery.EndpointSlice{
+		AddressType: addressType,
 		Ports: []discovery.EndpointPort{
 			{
 				Port:     &port,
@@ -363,19 +398,24 @@ func TestPodModified(t *testing.T) {
 		changed bool
 	}{
 		{
-			oldPod:  &object.Pod{Version: "1", PodIP: "10.240.0.1", Name: "dns-test", Namespace: "testns"},
-			newPod:  &object.Pod{Version: "2", PodIP: "10.240.0.1", Name: "dns-test", Namespace: "testns"},
+			oldPod:  &object.Pod{Version: "1", PodIPs: []string{"10.240.0.1"}, Name: "dns-test", Namespace: "testns"},
+			newPod:  &object.Pod{Version: "2", PodIPs: []string{"10.240.0.1"}, Name: "dns-test", Namespace: "testns"},
 			changed: false,
 		},
 		{
-			oldPod:  &object.Pod{Version: "1", PodIP: "", Name: "dns-test", Namespace: "testns"},
-			newPod:  &object.Pod{Version: "2", PodIP: "10.240.0.1", Name: "dns-test", Namespace: "testns"},
+			oldPod:  &object.Pod{Version: "1", PodIPs: []string{}, Name: "dns-test", Namespace: "testns"},
+			newPod:  &object.Pod{Version: "2", PodIPs: []string{"10.240.0.1"}, Name: "dns-test", Namespace: "testns"},
 			changed: true,
 		},
 		{
-			oldPod:  &object.Pod{Version: "1", PodIP: "10.240.0.1", Name: "dns-test", Namespace: "testns"},
-			newPod:  &object.Pod{Version: "2", PodIP: "10.240.0.2", Name: "dns-test", Namespace: "testns"},
+			oldPod:  &object.Pod{Version: "1", PodIPs: []string{"10.240.0.1"}, Name: "dns-test", Namespace: "testns"},
+			newPod:  &object.Pod{Version: "2", PodIPs: []string{"10.240.0.2"}, Name: "dns-test", Namespace: "testns"},
 			changed: true,
+		},
+		{
+			oldPod:  &object.Pod{Version: "1", PodIPs: []string{"10.240.0.1", "fd00::1"}, Name: "dns-test", Namespace: "testns"},
+			newPod:  &object.Pod{Version: "2", PodIPs: []string{"10.240.0.1", "fd00::1"}, Name: "dns-test", Namespace: "testns"},
+			changed: false,
 		},
 	}
 
@@ -390,14 +430,14 @@ func TestPodModified(t *testing.T) {
 func TestDetectChangesPodUpdate(t *testing.T) {
 	dns := &dnsControl{}
 
-	p1 := &object.Pod{Version: "1", PodIP: "10.240.0.1", Name: "dns-test", Namespace: "testns"}
-	p2 := &object.Pod{Version: "2", PodIP: "10.240.0.1", Name: "dns-test", Namespace: "testns"}
+	p1 := &object.Pod{Version: "1", PodIPs: []string{"10.240.0.1"}, Name: "dns-test", Namespace: "testns"}
+	p2 := &object.Pod{Version: "2", PodIPs: []string{"10.240.0.1"}, Name: "dns-test", Namespace: "testns"}
 	dns.detectChanges(p1, p2)
 	if dns.Modified(ModifiedInternal) != 0 {
 		t.Fatal("pod update with an unchanged IP should not update the modified timestamp")
 	}
 
-	p3 := &object.Pod{Version: "3", PodIP: "10.240.0.2", Name: "dns-test", Namespace: "testns"}
+	p3 := &object.Pod{Version: "3", PodIPs: []string{"10.240.0.2"}, Name: "dns-test", Namespace: "testns"}
 	dns.detectChanges(p2, p3)
 	if dns.Modified(ModifiedInternal) == 0 {
 		t.Fatal("pod update with a changed IP should update the modified timestamp")

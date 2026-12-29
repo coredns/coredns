@@ -38,7 +38,7 @@ it do key or algorithm rollovers - it just signs.
     SOA record.
 
  *  Add or replace *all* apex CDS/CDNSKEY records with the ones derived from the given keys. For
-    each key two CDS are created one with SHA1 and another with SHA256.
+    each key a CDS is created with a SHA256 digest.
 
  *  Update the SOA's serial number to the *Unix epoch* of when the signing happens. This will
     overwrite *any* previous serial number.
@@ -70,8 +70,10 @@ sign DBFILE [ZONES...] {
    used.
 * `key` specifies the key(s) (there can be multiple) to sign the zone. If `file` is
    used the **KEY**'s filenames are used as is. If `directory` is used, *sign* will look in **DIR**
-   for `K<name>+<alg>+<id>` files. Any metadata in these files (Activate, Publish, etc.) is
-   *ignored*. These keys must also be Key Signing Keys (KSK).
+   for `K<name>+<alg>+<id>` files, and each zone is only signed with the keys whose `<name>` is that
+   zone. List keys that several zones share with `key file`. Any metadata in these files (Activate,
+   Publish, etc.) is *ignored*. These keys must also be Key Signing Keys (KSK). A zone that ends up
+   without keys is not signed, and an existing signed file for it is left in place.
 *  `directory` specifies the **DIR** where CoreDNS should save zones that have been signed.
    If not given this defaults to `/var/lib/coredns`. The zones are saved under the name
    `db.<name>.signed`. If the path is relative the path from the *root* plugin will be prepended
@@ -162,7 +164,3 @@ coredns-keygen directory.
 
 Other useful DNSSEC tools can be found in [ldns](https://nlnetlabs.nl/projects/ldns/about/), e.g.
 `ldns-key2ds` to create DS records from DNSKEYs.
-
-## Bugs
-
-`keys directory` is not implemented.

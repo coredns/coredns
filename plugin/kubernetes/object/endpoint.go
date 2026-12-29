@@ -3,8 +3,13 @@ package object
 import (
 	"fmt"
 	"maps"
+	"net/netip"
 	"strings"
+	"time"
 
+	"github.com/coredns/coredns/plugin/pkg/log"
+
+	api "k8s.io/api/core/v1"
 	discovery "k8s.io/api/discovery/v1"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -25,6 +30,10 @@ type Endpoints struct {
 	// carry one nil pointer per slice and their addresses stay exactly
 	// as slim as before.
 	Zones map[string]string
+	// LastChangeTriggerTime is the slice's endpoints.kubernetes.io/last-change-trigger-time
+	// annotation in Unix nanoseconds, used to record the DNS programming latency.
+	// Zero if unset or invalid.
+	LastChangeTriggerTime int64
 
 	*Empty
 }
@@ -78,6 +87,8 @@ func endpointSliceToEndpoints(obj meta.Object, withZones bool) (meta.Object, err
 		Namespace: ends.GetNamespace(),
 		Index:     EndpointsKey(ends.Labels[discovery.LabelServiceName], ends.GetNamespace()),
 		Subsets:   make([]EndpointSubset, 1),
+
+		LastChangeTriggerTime: lastChangeTriggerTime(ends),
 	}
 
 	if len(ends.Ports) == 0 {
@@ -103,11 +114,49 @@ func endpointSliceToEndpoints(obj meta.Object, withZones bool) (meta.Object, err
 		}
 	}
 
+	// The Kubernetes DNS specification defines endpoint records for IP
+	// addresses only. Other address types carry data that must not be treated
+	// as an address record. In particular, treating an FQDN address as record
+	// data turns it into a CNAME that CoreDNS chases through its plugin chain.
+	// Keep the object so the Service still exists, but publish no addresses.
+	switch ends.AddressType {
+	case discovery.AddressTypeIPv4, discovery.AddressTypeIPv6:
+	default:
+		*ends = discovery.EndpointSlice{}
+		return e, nil
+	}
+
+	// Size Addresses and IndexIP for every ready address up front. Grown by
+	// append, their spare capacity would stay in the cache for the slice's
+	// lifetime.
+	n := 0
+	for _, end := range ends.Endpoints {
+		if endpointsliceReady(end.Conditions.Ready) {
+			n += len(end.Addresses)
+		}
+	}
+	if n > 0 {
+		e.Subsets[0].Addresses = make([]EndpointAddress, 0, n)
+		e.IndexIP = make([]string, 0, n)
+	}
+
 	for _, end := range ends.Endpoints {
 		if !endpointsliceReady(end.Conditions.Ready) {
 			continue
 		}
 		for _, a := range end.Addresses {
+			// The API server validates each address against the slice's address
+			// type. Retain the check here for non-conforming API implementations.
+			ip, err := netip.ParseAddr(a)
+			if err != nil {
+				continue
+			}
+			if ends.AddressType == discovery.AddressTypeIPv4 && !ip.Is4() {
+				continue
+			}
+			if ends.AddressType == discovery.AddressTypeIPv6 && !ip.Is6() {
+				continue
+			}
 			ea := EndpointAddress{IP: a}
 			if end.Hostname != nil {
 				ea.Hostname = *end.Hostname
@@ -135,6 +184,27 @@ func endpointSliceToEndpoints(obj meta.Object, withZones bool) (meta.Object, err
 	*ends = discovery.EndpointSlice{}
 
 	return e, nil
+}
+
+// lastChangeTriggerTime returns the time in o's endpoints.kubernetes.io/last-change-trigger-time
+// annotation in Unix nanoseconds, or zero if it is unset or invalid.
+func lastChangeTriggerTime(o meta.Object) int64 {
+	stringVal, ok := o.GetAnnotations()[api.EndpointsLastChangeTriggerTime]
+	if !ok {
+		return 0
+	}
+	tt, err := time.Parse(time.RFC3339Nano, stringVal)
+	if err != nil {
+		log.Warningf("DnsProgrammingLatency cannot be calculated for Endpoints '%s/%s'; invalid %q annotation RFC3339 value of %q",
+			o.GetNamespace(), o.GetName(), api.EndpointsLastChangeTriggerTime, stringVal)
+		return 0
+	}
+	// UnixNano is undefined outside 1678-2262, which includes the zero time.
+	n := tt.UnixNano()
+	if !time.Unix(0, n).Equal(tt) {
+		return 0
+	}
+	return n
 }
 
 func endpointsliceReady(ready *bool) bool {
@@ -170,6 +240,8 @@ func (e *Endpoints) DeepCopyObject() runtime.Object {
 		Index:     e.Index,
 		IndexIP:   make([]string, len(e.IndexIP)),
 		Subsets:   make([]EndpointSubset, len(e.Subsets)),
+
+		LastChangeTriggerTime: e.LastChangeTriggerTime,
 	}
 	copy(e1.IndexIP, e.IndexIP)
 	if e.Zones != nil {

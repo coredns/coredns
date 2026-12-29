@@ -154,29 +154,28 @@ func (h *CloudDNS) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Ms
 	return dns.RcodeSuccess, nil
 }
 
-func updateZoneFromRRS(rrs *gcp.ResourceRecordSetsListResponse, z *file.Zone) error {
+// updateZoneFromRRS inserts the records from rrs into z. A record that can't be
+// parsed or inserted is logged and skipped, so it doesn't prevent the other
+// records in the zone from being loaded.
+func updateZoneFromRRS(rrs *gcp.ResourceRecordSetsListResponse, z *file.Zone) {
 	for _, rr := range rrs.Rrsets {
-		var rfc1035 string
-		var r dns.RR
-		var err error
 		for _, value := range rr.Rrdatas {
 			if rr.Type == "CNAME" || rr.Type == "PTR" {
 				value = dns.Fqdn(value)
 			}
 			// Assemble RFC 1035 conforming record to pass into dns scanner.
-			rfc1035 = fmt.Sprintf("%s %d IN %s %s", dns.Fqdn(rr.Name), rr.Ttl, rr.Type, value)
-			r, err = dns.NewRR(rfc1035)
+			rfc1035 := fmt.Sprintf("%s %d IN %s %s", dns.Fqdn(rr.Name), rr.Ttl, rr.Type, value)
+			r, err := dns.NewRR(rfc1035)
 			if err != nil {
-				return fmt.Errorf("failed to parse resource record: %v", err)
+				log.Warningf("Failed to parse resource record %q: %v", rfc1035, err)
+				continue
 			}
 
-			err = z.Insert(r)
-			if err != nil {
-				return fmt.Errorf("failed to insert record: %v", err)
+			if err := z.Insert(r); err != nil {
+				log.Warningf("Failed to insert resource record %q: %v", rfc1035, err)
 			}
 		}
 	}
-	return nil
 }
 
 // updateZones re-queries resource record sets for each zone and updates the

@@ -231,7 +231,7 @@ func TestHostCacheModification(t *testing.T) {
 	ent := staticHostEntry{"localhost.", []string{"127.0.0.1", "127.0.0.2", "127.0.0.3"}, []string{}}
 	testStaticHost(t, ent, h)
 	// Modify the addresses return by lookupStaticHost.
-	addrs := h.LookupStaticHostV6(ent.in)
+	addrs := h.LookupStaticHostV4(ent.in)
 	for i := range addrs {
 		addrs[i] = net.IPv4zero
 	}
@@ -246,6 +246,47 @@ func TestHostCacheModification(t *testing.T) {
 		hosts[i] += "junk"
 	}
 	testStaticAddr(t, entip, h)
+}
+
+func TestLookupStaticHostSources(t *testing.T) {
+	h := testHostsfile("192.0.2.1 host.example.org\n2001:db8::1 *.example.org\n")
+	h.inline = h.parse(strings.NewReader("192.0.2.2 host.example.org\n2001:db8::2 *.example.org\n"))
+	for _, tc := range []struct {
+		name   string
+		lookup func(string) []net.IP
+		want   []net.IP
+	}{
+		{"host.example.org.", h.LookupStaticHostV4, []net.IP{net.ParseIP("192.0.2.1"), net.ParseIP("192.0.2.2")}},
+		{"other.example.org.", h.LookupStaticHostV6, []net.IP{net.ParseIP("2001:db8::1"), net.ParseIP("2001:db8::2")}},
+	} {
+		got := tc.lookup(tc.name)
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("got %v, want %v", got, tc.want)
+		}
+		got[0], got[1] = nil, nil
+		if again := tc.lookup(tc.name); !reflect.DeepEqual(again, tc.want) {
+			t.Errorf("replacing returned addresses changed the next lookup: %v", again)
+		}
+	}
+}
+
+func BenchmarkLookupStaticHostSources(b *testing.B) {
+	const entry = "192.0.2.1 host.example.org\n"
+	for _, tc := range []struct{ name, file, inline string }{
+		{"file", entry, ""},
+		{"inline", "", entry},
+		{"both", entry, "192.0.2.2 host.example.org\n"},
+		{"wildcards", "192.0.2.1 *.example.org\n", "192.0.2.2 *.example.org\n"},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			h := testHostsfile(tc.file)
+			h.inline = h.parse(strings.NewReader(tc.inline))
+			b.ReportAllocs()
+			for b.Loop() {
+				h.LookupStaticHostV4("host.example.org.")
+			}
+		})
+	}
 }
 
 // TestLookupStaticHostReloadRace exercises concurrent A/AAAA lookups against a

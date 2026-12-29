@@ -10,6 +10,8 @@ import (
 	"github.com/coredns/caddy"
 	"github.com/coredns/coredns/core/dnsserver"
 	"github.com/coredns/coredns/plugin"
+
+	"github.com/miekg/dns"
 )
 
 func init() { plugin.Register("sign", setup) }
@@ -73,15 +75,17 @@ func parse(c *caddy.Controller) (*Sign, error) {
 		for c.NextBlock() {
 			switch c.Val() {
 			case "key":
-				pairs, err := keyParse(c)
+				keys, err := keyParse(c, origins)
 				if err != nil {
 					return sign, err
 				}
 				for i := range signers {
-					for _, p := range pairs {
+					for _, p := range keys[i] {
+						// Each zone needs its own DNSKEY, owned by its origin.
+						p.Public = dns.Copy(p.Public).(*dns.DNSKEY)
 						p.Public.Header().Name = signers[i].origin
+						signers[i].keys = append(signers[i].keys, p)
 					}
-					signers[i].keys = append(signers[i].keys, pairs...)
 				}
 			case "directory":
 				dir := c.RemainingArgs()

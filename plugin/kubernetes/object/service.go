@@ -14,7 +14,6 @@ type Service struct {
 	Version      string
 	Name         string
 	Namespace    string
-	Index        string
 	ClusterIPs   []string
 	Type         api.ServiceType
 	ExternalName string
@@ -26,7 +25,7 @@ type Service struct {
 	*Empty
 }
 
-// ServiceKey returns a string using for the index.
+// ServiceKey returns the "name.namespace" key that SvcIndex looks Services up by.
 func ServiceKey(name, namespace string) string { return name + "." + namespace }
 
 // ToService converts an api.Service to a *Service.
@@ -39,7 +38,6 @@ func ToService(obj meta.Object) (meta.Object, error) {
 		Version:      svc.GetResourceVersion(),
 		Name:         svc.GetName(),
 		Namespace:    svc.GetNamespace(),
-		Index:        ServiceKey(svc.GetName(), svc.GetNamespace()),
 		Type:         svc.Spec.Type,
 		ExternalName: svc.Spec.ExternalName,
 
@@ -88,7 +86,6 @@ func (s *Service) DeepCopyObject() runtime.Object {
 		Version:      s.Version,
 		Name:         s.Name,
 		Namespace:    s.Namespace,
-		Index:        s.Index,
 		Type:         s.Type,
 		ExternalName: s.ExternalName,
 		ClusterIPs:   make([]string, len(s.ClusterIPs)),

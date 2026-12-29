@@ -1,9 +1,11 @@
 package loadbalance
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"net"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +21,39 @@ w1,example.org
 192.168.1.15 10
 192.168.1.14 20
 `
+
+func TestWeightedDomainCase(t *testing.T) {
+	for _, configured := range []string{"example.org", "ExAmPlE.ORG"} {
+		for _, owner := range []string{"example.org.", "EXAMPLE.org."} {
+			t.Run(configured+"/"+owner, func(t *testing.T) {
+				w := &weightedRR{randomGen: &fakeRandomGen{t: t, expectedLimit: 11}}
+				var err error
+				w.domains, err = w.parseWeights(bufio.NewScanner(strings.NewReader(configured + "\n192.0.2.1 1\n192.0.2.2 10\n")))
+				if err != nil {
+					t.Fatal(err)
+				}
+				m := new(dns.Msg)
+				m.SetQuestion(owner, dns.TypeA)
+				m.Response = true
+				m.Answer = []dns.RR{
+					testutil.A(owner + " 60 IN A 192.0.2.1"),
+					testutil.A(owner + " 60 IN A 192.0.2.2"),
+				}
+				rec := dnstest.NewRecorder(&testutil.ResponseWriter{})
+				rw := &LoadBalanceResponseWriter{ResponseWriter: rec, shuffle: func(m *dns.Msg) *dns.Msg { return weightedShuffle(m, w) }}
+				if err := rw.WriteMsg(m); err != nil {
+					t.Fatal(err)
+				}
+				if got := rec.Msg.Answer[0].(*dns.A).A.String(); got != "192.0.2.2" {
+					t.Errorf("first address = %s, want 192.0.2.2", got)
+				}
+				if got := rec.Msg.Answer[0].Header().Name; got != owner {
+					t.Errorf("owner = %q, want original %q", got, owner)
+				}
+			})
+		}
+	}
+}
 
 var testOneDomainWRR = map[string]weights{
 	"w1,example.org.": {
@@ -428,5 +463,60 @@ func checkTopIP(t *testing.T, i, j int, result []dns.RR, expectedTopIP string) {
 			}
 			return
 		}
+	}
+}
+
+func TestWeightedAddressSelection(t *testing.T) {
+	first := testutil.A("example.org. 60 IN A 192.0.2.1")
+	second := testutil.A("example.org. 60 IN A 192.0.2.2")
+	in := []dns.RR{first, second}
+	rng := &fakeRandomGen{t: t, expectedLimit: 1}
+	w := &weightedRR{
+		domains:   map[string]weights{"example.org.": {{address: second.A, value: 3}}},
+		randomGen: rng,
+	}
+	if got := w.weightedRoundRobin(in[:1]); !slices.Equal(got, in[:1]) {
+		t.Fatalf("single address changed: %v", got)
+	}
+
+	// Exercise every possible draw, including the default weight for first.
+	rng.expectedLimit = 4
+	var selected int
+	for draw := range rng.expectedLimit {
+		rng.randv = draw
+		out := w.weightedRoundRobin(in)
+		if !slices.Equal(out, in) && !slices.Equal(out, []dns.RR{second, first}) {
+			t.Fatalf("draw %d: unexpected answer %v", draw, out)
+		}
+		if out[0] == second {
+			selected++
+		}
+		if in[0] != first || in[1] != second {
+			t.Fatalf("draw %d: reordered the backend's answer", draw)
+		}
+	}
+	if selected != 3 {
+		t.Errorf("selected second address %d times, want 3", selected)
+	}
+}
+
+func BenchmarkWeightedRoundRobin(b *testing.B) {
+	answer := []dns.RR{
+		testutil.A("example.org. 60 IN A 192.0.2.1"),
+		testutil.A("example.org. 60 IN A 192.0.2.2"),
+		testutil.A("example.org. 60 IN A 192.0.2.3"),
+	}
+	w := &weightedRR{
+		domains:   map[string]weights{"example.org.": {{address: net.ParseIP("192.0.2.1"), value: 3}}},
+		randomGen: &randomUint{},
+	}
+	w.randInit()
+	for name, records := range map[string][]dns.RR{"single": answer[:1], "multiple": answer} {
+		b.Run(name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				_ = w.weightedRoundRobin(records)
+			}
+		})
 	}
 }

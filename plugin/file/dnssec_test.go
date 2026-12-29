@@ -72,7 +72,7 @@ var dnssecTestCases = []test.Case{
 		},
 	},
 	{
-		Qname: "www.miek.nl.", Qtype: dns.TypeSRV, Do: true,
+		Qname: "www.miek.nl.", Qtype: dns.TypeNS, Do: true,
 		Answer: []dns.RR{
 			test.CNAME("www.miek.nl. 1800 IN CNAME a.miek.nl."),
 			test.RRSIG("www.miek.nl. 1800 RRSIG CNAME 8 3 1800 20160426031301 20160327031301 12051 miek.nl. NVZmMJaypS+wDL2Lar4Zw1zF"),

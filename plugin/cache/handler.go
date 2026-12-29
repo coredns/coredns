@@ -22,33 +22,43 @@ func (c *Cache) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) 
 		return plugin.NextOrFailure(c.Name(), c.Next, ctx, w, r)
 	}
 
-	rc := r.Copy() // We potentially modify r, to prevent other plugins from seeing this (r is a pointer), copy r into rc.
-	state := request.Request{W: w, Req: rc}
+	// The cache does not change r. A refresh or prefetch copies r before it
+	// changes the request.
+	state := request.Request{W: w, Req: r}
 	do := state.Do()
 	cd := r.CheckingDisabled
 	ad := r.AuthenticatedData
 
 	if !plugin.Zones(c.Zones).Contains(state.Name()) || plugin.Zones(c.bypass).Contains(state.Name()) {
-		return plugin.NextOrFailure(c.Name(), c.Next, ctx, w, rc)
+		return plugin.NextOrFailure(c.Name(), c.Next, ctx, w, r.Copy())
 	}
 
 	now := c.now()
 	server := metrics.WithServer(ctx)
 
-	// On cache refresh, we will just use the DO bit from the incoming query for the refresh since we key our cache
-	// with the query DO bit. That means two separate cache items for the query DO bit true or false. In the situation
-	// in which upstream doesn't support DNSSEC, the two cache items will effectively be the same. Regardless, any
-	// DNSSEC RRs in the response are written to cache with the response.
+	// A DO=1 acquisition can also answer DO=0 clients. A DO=0 entry cannot
+	// answer DO=1: that miss upgrades the shared slot without forcing DO on
+	// ordinary misses. Failures are shared the other way, see item.servesDO.
 
 	i := c.getIfNotStale(now, state, server)
 	if i == nil {
 		refreshState := authenticatedRefreshState(state)
 		crr := &ResponseWriter{ResponseWriter: w, Cache: c, state: refreshState, server: server, do: do, ad: ad, cd: cd,
 			nexcept: c.nexcept, pexcept: c.pexcept, wildcardFunc: wildcardFunc(ctx)}
-		return c.doRefresh(ctx, refreshState, crr)
+		ret, err := c.doRefresh(ctx, refreshState, crr)
+		// The next plugin can fail without writing a response, e.g. forward when
+		// the upstream times out. In that case the failure never reaches
+		// ResponseWriter.WriteMsg, so it is not cached and every client retry
+		// hits the upstream again. Store a SERVFAIL bounded by the servfail TTL
+		// so identical queries are answered from the cache while it is valid.
+		// A canceled request context (e.g. a canceled DoH request) is not an
+		// upstream failure, so it must not poison the shared failure cache.
+		if err != nil && ret == dns.RcodeServerFailure && ctx.Err() == nil && crr.lastResponse == nil && c.failttl > 0 {
+			crr.cacheServerFailure(refreshState.Req)
+		}
+		return ret, err
 	}
-	ttl := i.ttl(now)
-	stale := ttl <= 0
+	stale := !i.withinLifetime(now, 0)
 	if stale {
 		// serve stale behavior
 		if c.verifyStale {
@@ -57,7 +67,8 @@ func (c *Cache) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) 
 			trackRefresh := failureRecheck > 0 || c.verifyStaleTimeout > 0
 			if !trackRefresh || i.beginRefresh(now, failureRecheck) {
 				refreshState := authenticatedRefreshState(state)
-				crr := &ResponseWriter{ResponseWriter: w, Cache: c, state: refreshState, server: server, do: do, ad: ad, cd: cd}
+				refreshState = dnssecRefreshState(refreshState, i.do)
+				crr := &ResponseWriter{ResponseWriter: w, Cache: c, state: refreshState, server: server, do: do, ad: ad, cd: cd, refreshItem: i}
 				if c.verifyStaleTimeout > 0 {
 					// Background verify: cache the response but do not write to the wire.
 					// On timeout, we serve the stale entry below and let the goroutine continue.
@@ -75,17 +86,33 @@ func (c *Cache) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) 
 				} else if served, ret, err := c.verifyWithTimeout(ctx, refreshState, w, cw, r, do, ad, i, failureRecheck, nowFunc); served {
 					return ret, err
 				}
+			} else if c.awaitRefresh(ctx, i) {
+				// A refresh was already running for this entry: wait for it and
+				// serve whatever is cached now instead of the stale entry, so a
+				// verify that succeeds is not hidden behind a stale answer. When
+				// only the failure recheck delay is active (no refresh running)
+				// this returns immediately and the stale entry below is served.
+				now = nowFunc()
+				if ni, _ := c.lookupIfNotStale(now, state); ni != nil {
+					i = ni
+				}
+				stale = !i.withinLifetime(now, 0)
 			}
 		}
 
-		// Adjust the time to get a 0 TTL in the reply built from a stale item.
-		now = now.Add(time.Duration(ttl) * time.Second)
-		if !c.verifyStale {
-			c.tryPrefetch(ctx, i, server, rc, do, cd, now, true)
+		if stale {
+			// Adjust the time to get a 0 TTL in the reply built from a stale item.
+			// A request that waited for an in-flight refresh may have been handed
+			// a fresh entry above, in which case it keeps its real TTL and is not
+			// counted as served stale.
+			now = now.Add(time.Duration(i.ttl(now)) * time.Second)
+			if !c.verifyStale {
+				c.tryPrefetch(ctx, i, server, r, do, cd, now, true)
+			}
+			servedStale.WithLabelValues(server, c.zonesMetricLabel, c.viewMetricLabel).Inc()
 		}
-		servedStale.WithLabelValues(server, c.zonesMetricLabel, c.viewMetricLabel).Inc()
 	} else if c.shouldPrefetch(i, now) {
-		c.tryPrefetch(ctx, i, server, rc, do, cd, now, false)
+		c.tryPrefetch(ctx, i, server, r, do, cd, now, false)
 	}
 
 	if i.wildcard != "" {
@@ -134,6 +161,8 @@ func (c *Cache) tryPrefetch(ctx context.Context, i *item, server string, req *dn
 		return
 	}
 	cw := newPrefetchResponseWriter(server, req, do, cd, c)
+	cw.refreshItem = i
+	cw.state = dnssecRefreshState(cw.state, i.do)
 	go func() {
 		refreshed := c.doPrefetch(ctx, cw, i, now, stale)
 		i.endRefresh(nowFunc(), failureRecheck, refreshed)
@@ -159,7 +188,7 @@ func (c *Cache) doPrefetch(ctx context.Context, cw *ResponseWriter, i *item, now
 	// When prefetching we loose the item i, and with it the frequency
 	// that we've gathered sofar. See we copy the frequencies info back
 	// into the new item that was stored in the cache.
-	if i1 := c.exists(cw.state.Name(), cw.state.QType(), cw.state.QClass(), cw.do, cw.cd); i1 != nil {
+	if i1 := c.exists(cw.state.Name(), cw.state.QType(), cw.state.QClass(), cw.cd); i1 != nil {
 		i1.Reset(now, i.Hits())
 	}
 	return true
@@ -217,12 +246,50 @@ func (c *Cache) verifyWithTimeout(ctx context.Context, state request.Request, w 
 	}
 }
 
+// awaitRefresh waits for an in-flight refresh of i to finish and reports
+// whether it finished. The wait is bounded by the configured verify timeout
+// when set, and is abandoned when ctx is done. When no refresh is running it
+// returns immediately. The refresher signals completion by closing the
+// channel published by beginRefresh, so waiting requests sleep instead of
+// polling.
+func (c *Cache) awaitRefresh(ctx context.Context, i *item) bool {
+	var timeout <-chan time.Time
+	if c.verifyStaleTimeout > 0 {
+		timer := time.NewTimer(c.verifyStaleTimeout)
+		defer timer.Stop()
+		timeout = timer.C
+	}
+	for i.refreshing.Load() {
+		ch := i.refreshDone.Load()
+		if ch == nil {
+			// The refresh just started and has not published its done
+			// channel yet; yield briefly and retry.
+			select {
+			case <-ctx.Done():
+				return false
+			case <-timeout:
+				return false
+			case <-time.After(time.Microsecond):
+			}
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-timeout:
+			return false
+		case <-*ch:
+		}
+	}
+	return true
+}
+
 func (c *Cache) shouldPrefetch(i *item, now time.Time) bool {
 	if c.prefetch <= 0 {
 		return false
 	}
 	i.Update(c.duration, now)
-	threshold := int(math.Ceil(float64(c.percentage) / 100 * float64(i.origTTL)))
+	threshold := int(math.Ceil(float64(c.percentage) / 100 * float64(i.origTTL/time.Second)))
 	return i.Hits() >= c.prefetch && i.ttl(now) <= threshold
 }
 
@@ -232,59 +299,83 @@ func authenticatedRefreshState(state request.Request) request.Request {
 	return state
 }
 
+// dnssecRefreshState preserves an entry's acquisition capability when an
+// unsigned client triggers refresh. The caller already owns the request copy.
+func dnssecRefreshState(state request.Request, do bool) request.Request {
+	if do {
+		if opt := state.Req.IsEdns0(); opt != nil {
+			opt.SetDo()
+		} else {
+			state.Req.SetEdns0(dns.DefaultMsgSize, true)
+		}
+		// Request caches its EDNS lookup; discard it after changing the OPT.
+		state = request.Request{Req: state.Req, W: state.W}
+	}
+	return state
+}
+
 // Name implements the Handler interface.
 func (c *Cache) Name() string { return "cache" }
 
 // getIfNotStale returns an item if it exists in the cache and has not expired.
 func (c *Cache) getIfNotStale(now time.Time, state request.Request, server string) *item {
-	k := hash(state.Name(), state.QType(), state.QClass(), state.Do(), state.Req.CheckingDisabled)
 	cacheRequests.WithLabelValues(server, c.zonesMetricLabel, c.viewMetricLabel).Inc()
+
+	i, hit := c.lookupIfNotStale(now, state)
+	if i == nil {
+		cacheMisses.WithLabelValues(server, c.zonesMetricLabel, c.viewMetricLabel).Inc()
+		return nil
+	}
+	cacheHits.WithLabelValues(server, hit, c.zonesMetricLabel, c.viewMetricLabel).Inc()
+	return i
+}
+
+// lookupIfNotStale returns an item if it exists in the cache and has not
+// expired, without recording any metrics. It applies the same selection as
+// getIfNotStale: prefer_positive checks the success cache first, and a cached
+// SERVFAIL never shadows a usable positive entry. The second return value is
+// the hit class (Success or Denial) for the metrics recorded by getIfNotStale.
+// Callers that already counted the request, such as a request that waited for
+// an in-flight refresh, use this to avoid counting the same request twice.
+func (c *Cache) lookupIfNotStale(now time.Time, state request.Request) (*item, string) {
+	k := hash(state.Name(), state.QType(), state.QClass(), state.Req.CheckingDisabled)
 
 	if c.preferPositive && c.staleUpTo > 0 {
 		if i, ok := c.pcache.Get(k); ok {
 			i = i.answeringItem(state)
 			if i != nil {
-				ttl := i.ttl(now)
-				if ttl > 0 || -ttl < int(c.staleUpTo.Seconds()) {
-					cacheHits.WithLabelValues(server, Success, c.zonesMetricLabel, c.viewMetricLabel).Inc()
-					return i
+				if i.withinLifetime(now, c.staleUpTo) {
+					return i, Success
 				}
 			}
 		}
 	}
 
 	if i, ok := c.ncache.Get(k); ok {
-		ttl := i.ttl(now)
-		if i.matches(state) && (ttl > 0 || (c.staleUpTo > 0 && -ttl < int(c.staleUpTo.Seconds()))) {
+		if i.matches(state) && i.withinLifetime(now, c.staleUpTo) {
 			// SERVFAIL is transient; prefer a valid positive cache entry if one
 			// exists, so a cached SERVFAIL does not shadow a previously good answer.
 			if i.Rcode == dns.RcodeServerFailure {
 				if p, pok := c.pcache.Get(k); pok {
-					pttl := p.ttl(now)
-					if p.matches(state) && (pttl > 0 || (c.staleUpTo > 0 && -pttl < int(c.staleUpTo.Seconds()))) {
-						cacheHits.WithLabelValues(server, Success, c.zonesMetricLabel, c.viewMetricLabel).Inc()
-						return p
+					if p.matches(state) && p.withinLifetime(now, c.staleUpTo) {
+						return p, Success
 					}
 				}
 			}
-			cacheHits.WithLabelValues(server, Denial, c.zonesMetricLabel, c.viewMetricLabel).Inc()
-			return i
+			return i, Denial
 		}
 	}
 	if i, ok := c.pcache.Get(k); ok {
-		ttl := i.ttl(now)
-		if i.matches(state) && (ttl > 0 || (c.staleUpTo > 0 && -ttl < int(c.staleUpTo.Seconds()))) {
-			cacheHits.WithLabelValues(server, Success, c.zonesMetricLabel, c.viewMetricLabel).Inc()
-			return i
+		if i.matches(state) && i.withinLifetime(now, c.staleUpTo) {
+			return i, Success
 		}
 	}
-	cacheMisses.WithLabelValues(server, c.zonesMetricLabel, c.viewMetricLabel).Inc()
-	return nil
+	return nil, ""
 }
 
 // exists unconditionally returns an item if it exists in the cache.
-func (c *Cache) exists(name string, qtype, qclass uint16, do, cd bool) *item {
-	k := hash(name, qtype, qclass, do, cd)
+func (c *Cache) exists(name string, qtype, qclass uint16, cd bool) *item {
+	k := hash(name, qtype, qclass, cd)
 	if i, ok := c.ncache.Get(k); ok {
 		return i
 	}

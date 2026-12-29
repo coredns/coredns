@@ -17,10 +17,15 @@ type Recorder struct {
 // NewRecorder makes and returns a new Recorder.
 func NewRecorder(w dns.ResponseWriter) *Recorder { return &Recorder{Recorder: dnstest.NewRecorder(w)} }
 
-// WriteMsg records the status code and calls the
-// underlying ResponseWriter's WriteMsg method.
+// WriteMsg records the status and the size of the finalized DNS reply.
 func (r *Recorder) WriteMsg(res *dns.Msg) error {
-	return r.Recorder.WriteMsg(res)
+	r.Rcode = res.Rcode
+	r.Msg = res
+	err := r.ResponseWriter.WriteMsg(res)
+	// The server's scrub writer may add EDNS metadata, truncate, or enable
+	// compression on the same message before sending it.
+	r.Len += res.Len()
+	return err
 }
 
 // SetPlugin implements the plugin.PluginTracker interface.

@@ -19,14 +19,10 @@ import (
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/tools/cache"
 )
 
 // ToFunc converts one v1.Object to another v1.Object.
 type ToFunc func(v1.Object) (v1.Object, error)
-
-// ProcessorBuilder returns function to process cache events.
-type ProcessorBuilder func(cache.Indexer, cache.ResourceEventHandler) cache.ProcessFunc
 
 // Empty is an empty struct.
 type Empty struct{}

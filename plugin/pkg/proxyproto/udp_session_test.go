@@ -172,6 +172,44 @@ func TestPacketConnLocalCommandUsesPeerAddress(t *testing.T) {
 	}
 }
 
+func TestPacketConnLocalCommandWithoutAddresses(t *testing.T) {
+	payload := []byte{1, 2, 3, 4}
+	// dnsdist sends this header in front of its health check queries.
+	packet := append([]byte{
+		0x0d, 0x0a, 0x0d, 0x0a, 0x00, 0x0d, 0x0a, 0x51,
+		0x55, 0x49, 0x54, 0x0a, // PPv2 signature
+		0x20,       // version 2, LOCAL command
+		0x00,       // UNSPEC
+		0x00, 0x00, // address length
+	}, payload...)
+
+	for _, policy := range []proxyproto.Policy{proxyproto.USE, proxyproto.IGNORE, proxyproto.REQUIRE} {
+		peer := udpAddr("198.51.100.1", 53000)
+		pc := &PacketConn{
+			PacketConn: &singlePacketConn{},
+			ConnPolicy: func(proxyproto.ConnPolicyOptions) (proxyproto.Policy, error) {
+				return policy, nil
+			},
+			UDPSessionTrackingTTL: time.Minute,
+		}
+
+		p := append([]byte(nil), packet...)
+		n, addr, err := pc.readFrom(p, peer)
+		if err != nil {
+			t.Fatalf("policy %v: %v", policy, err)
+		}
+		if addr.String() != peer.String() {
+			t.Fatalf("policy %v: LOCAL command changed peer address from %s to %s", policy, peer, addr)
+		}
+		if !bytes.Equal(p[:n], payload) {
+			t.Fatalf("policy %v: payload = %v, want %v", policy, p[:n], payload)
+		}
+		if _, ok := pc.lookupSession(peer); ok {
+			t.Fatalf("policy %v: LOCAL command stored a UDP session", policy)
+		}
+	}
+}
+
 func TestPacketConnReadFromMalformedPPv2NonUDPDoesNotPanic(t *testing.T) {
 	pc := &singlePacketConn{
 		packet: []byte{

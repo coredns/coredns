@@ -79,7 +79,7 @@ var dnsTestCases = []test.Case{
 	},
 	{
 		// A wildcard alias followed by another CNAME to an existing name.
-		Qname: "foo.x.miek.nl.", Qtype: dns.TypeMX,
+		Qname: "foo.x.miek.nl.", Qtype: dns.TypeNS,
 		Answer: []dns.RR{
 			test.CNAME("foo.x.miek.nl. 1800 IN CNAME www.miek.nl."),
 			test.CNAME("www.miek.nl. 1800 IN CNAME a.miek.nl."),
@@ -588,4 +588,225 @@ cname-srv	IN CNAME	srv.example.org.
 ; A DNAME whose subtree holds an SRV: the DNAME chase must add glue too.
 dname		IN DNAME	dsub.example.org.
 srv.dsub	IN SRV	10 50 8080 host.example.org.
+`
+
+const dbExampleOrgOutOfZone = `$ORIGIN example.org.
+@	3600 IN SOA sns.dns.icann.org. noc.dns.icann.org. ( 2017042745 7200 3600 1209600 3600 )
+	3600 IN NS  a.iana-servers.net.
+www	3600 IN CNAME www.example.net.
+`
+
+// refusedUpstream answers every lookup with REFUSED, which is what the server
+// returns for a name that matches none of the zones it serves.
+type refusedUpstream struct{}
+
+func (refusedUpstream) Lookup(_ context.Context, _ request.Request, name string, typ uint16) (*dns.Msg, error) {
+	m := new(dns.Msg)
+	m.SetQuestion(name, typ)
+	m.Rcode = dns.RcodeRefused
+	return m, nil
+}
+
+// TestLookupRefusedUpstream checks that a CNAME whose target lies outside every
+// served zone is answered with NOERROR and the CNAME, so the resolver can chase
+// the target itself. The self-lookup for such a target comes back REFUSED, which
+// is not an error for an authoritative answer. See #7346 and #7381.
+func TestLookupRefusedUpstream(t *testing.T) {
+	const origin = "example.org."
+	zone, err := Parse(strings.NewReader(dbExampleOrgOutOfZone), origin, "stdin", 0)
+	if err != nil {
+		t.Fatalf("Expected no error when reading zone, got %q", err)
+	}
+	zone.Upstream = refusedUpstream{}
+
+	fm := File{Next: test.ErrorHandler(), Zones: Zones{Z: map[string]*Zone{origin: zone}, Names: []string{origin}}}
+
+	m := new(dns.Msg)
+	m.SetQuestion("www.example.org.", dns.TypeA)
+
+	rec := dnstest.NewRecorder(&test.ResponseWriter{})
+	if _, err := fm.ServeDNS(context.TODO(), rec, m); err != nil {
+		t.Fatalf("Expected no error, got %v", err)
+	}
+	if rec.Msg == nil {
+		t.Fatal("Expected a response to be written, got none")
+	}
+	if rec.Msg.Rcode != dns.RcodeSuccess {
+		t.Errorf("rcode is %q, expected %q", dns.RcodeToString[rec.Msg.Rcode], dns.RcodeToString[dns.RcodeSuccess])
+	}
+	if len(rec.Msg.Answer) != 1 {
+		t.Fatalf("Expected the CNAME in the answer, got %d records", len(rec.Msg.Answer))
+	}
+	if _, ok := rec.Msg.Answer[0].(*dns.CNAME); !ok {
+		t.Errorf("Expected a CNAME in the answer, got %s", rec.Msg.Answer[0])
+	}
+}
+
+// In glueNSECTestCases the canonical predecessor of the qname is a name below
+// a zone cut. Those names have no NSEC (RFC 4035, section 2.3), so the NSEC
+// that covers the qname is the one of the cut itself.
+var glueNSECTestCases = []test.Case{
+	{
+		// c.example.org. is an empty non-terminal right after the glue ns.b.example.org.
+		Qname: "c.example.org.", Qtype: dns.TypeA, Do: true,
+		Ns: []dns.RR{
+			test.NSEC("b.example.org.	3600	IN	NSEC	x.c.example.org. NS RRSIG NSEC"),
+			test.SOA("example.org.	3600	IN	SOA	ns.example.net. admin.example.net. 1 7200 3600 1209600 3600"),
+		},
+	},
+	{
+		Qname: "bb.example.org.", Qtype: dns.TypeA, Do: true,
+		Rcode: dns.RcodeNameError,
+		Ns: []dns.RR{
+			test.NSEC("b.example.org.	3600	IN	NSEC	x.c.example.org. NS RRSIG NSEC"),
+			test.NSEC("example.org.	3600	IN	NSEC	b.example.org. NS SOA RRSIG NSEC"),
+			test.SOA("example.org.	3600	IN	SOA	ns.example.net. admin.example.net. 1 7200 3600 1209600 3600"),
+		},
+	},
+	{
+		// Control: the predecessor x.h.example.org. is authoritative and has its own NSEC.
+		Qname: "i.example.org.", Qtype: dns.TypeA, Do: true,
+		Rcode: dns.RcodeNameError,
+		Ns: []dns.RR{
+			test.NSEC("example.org.	3600	IN	NSEC	b.example.org. NS SOA RRSIG NSEC"),
+			test.SOA("example.org.	3600	IN	SOA	ns.example.net. admin.example.net. 1 7200 3600 1209600 3600"),
+			test.NSEC("x.h.example.org.	3600	IN	NSEC	*.w.example.org. A RRSIG NSEC"),
+		},
+	},
+	{
+		// Wildcard expansion: the NSEC proves that b.w.example.org. itself does not exist.
+		// Its predecessor is x.a.w.example.org., a delegation below the cut a.w.
+		Qname: "b.w.example.org.", Qtype: dns.TypeTXT, Do: true,
+		Answer: []dns.RR{
+			test.TXT("b.w.example.org.	3600	IN	TXT	\"wildcard\""),
+		},
+		Ns: []dns.RR{
+			test.NSEC("a.w.example.org.	3600	IN	NSEC	example.org. NS RRSIG NSEC"),
+			test.NS("example.org.	3600	IN	NS	ns.example.net."),
+		},
+	},
+	{
+		// Wildcard NODATA: the same proof, next to the NSEC of the wildcard.
+		Qname: "b.w.example.org.", Qtype: dns.TypeA, Do: true,
+		Ns: []dns.RR{
+			test.NSEC("*.w.example.org.	3600	IN	NSEC	a.w.example.org. TXT RRSIG NSEC"),
+			test.NSEC("a.w.example.org.	3600	IN	NSEC	example.org. NS RRSIG NSEC"),
+			test.SOA("example.org.	3600	IN	SOA	ns.example.net. admin.example.net. 1 7200 3600 1209600 3600"),
+		},
+	},
+}
+
+func TestLookupNSECAfterGlue(t *testing.T) {
+	const origin = "example.org."
+	zone, err := Parse(strings.NewReader(dbExampleOrgGlueNSEC), origin, "stdin", 0)
+	if err != nil {
+		t.Fatalf("Expected no error when reading zone, got %q", err)
+	}
+
+	fm := File{Next: test.ErrorHandler(), Zones: Zones{Z: map[string]*Zone{origin: zone}, Names: []string{origin}}}
+	ctx := context.TODO()
+
+	for _, tc := range glueNSECTestCases {
+		m := tc.Msg()
+
+		rec := dnstest.NewRecorder(&test.ResponseWriter{})
+		if _, err := fm.ServeDNS(ctx, rec, m); err != nil {
+			t.Errorf("Expected no error for %q/%d, got %v", tc.Qname, tc.Qtype, err)
+			continue
+		}
+
+		if err := test.SortAndCheck(rec.Msg, tc); err != nil {
+			t.Errorf("Test %q/%d: %v", tc.Qname, tc.Qtype, err)
+		}
+	}
+}
+
+// dbExampleOrgGlueNSEC links the same names in its NSEC chain as the sign
+// plugin does for these records, skipping the names below b and a.w. The
+// signatures and the DNSKEY records are left out.
+const dbExampleOrgGlueNSEC = `
+example.org.		3600	IN	SOA	ns.example.net. admin.example.net. 1 7200 3600 1209600 3600
+example.org.		3600	IN	NS	ns.example.net.
+example.org.		3600	IN	NSEC	b.example.org. NS SOA RRSIG NSEC
+b.example.org.		3600	IN	NS	ns.b.example.org.
+b.example.org.		3600	IN	NSEC	x.c.example.org. NS RRSIG NSEC
+ns.b.example.org.	3600	IN	A	192.0.2.53
+x.c.example.org.	3600	IN	A	192.0.2.1
+x.c.example.org.	3600	IN	NSEC	h.example.org. A RRSIG NSEC
+h.example.org.		3600	IN	A	192.0.2.2
+h.example.org.		3600	IN	NSEC	x.h.example.org. A RRSIG NSEC
+x.h.example.org.	3600	IN	A	192.0.2.3
+x.h.example.org.	3600	IN	NSEC	*.w.example.org. A RRSIG NSEC
+*.w.example.org.	3600	IN	TXT	"wildcard"
+*.w.example.org.	3600	IN	NSEC	a.w.example.org. TXT RRSIG NSEC
+a.w.example.org.	3600	IN	NS	ns.a.w.example.org.
+a.w.example.org.	3600	IN	NSEC	example.org. NS RRSIG NSEC
+ns.a.w.example.org.	3600	IN	A	192.0.2.54
+x.a.w.example.org.	3600	IN	NS	ns.a.w.example.org.
+`
+
+// In wildcardDenialGlueTestCases the canonical predecessor of the wildcard
+// *.example.org. is the glue ns.!.example.org.: "!" sorts before "*".
+var wildcardDenialGlueTestCases = []test.Case{
+	{
+		// The NSEC of b.example.org. covers c.example.org. and the NSEC of the
+		// cut !.example.org. covers the wildcard.
+		Qname: "c.example.org.", Qtype: dns.TypeA, Do: true,
+		Rcode: dns.RcodeNameError,
+		Ns: []dns.RR{
+			test.NSEC("!.example.org.	3600	IN	NSEC	b.example.org. NS RRSIG NSEC"),
+			test.NSEC("b.example.org.	3600	IN	NSEC	d.example.org. A RRSIG NSEC"),
+			test.SOA("example.org.	3600	IN	SOA	ns.example.net. admin.example.net. 1 7200 3600 1209600 3600"),
+		},
+	},
+	{
+		// The NSEC of the cut covers both a.example.org. and the wildcard: it is added once.
+		Qname: "a.example.org.", Qtype: dns.TypeA, Do: true,
+		Rcode: dns.RcodeNameError,
+		Ns: []dns.RR{
+			test.NSEC("!.example.org.	3600	IN	NSEC	b.example.org. NS RRSIG NSEC"),
+			test.SOA("example.org.	3600	IN	SOA	ns.example.net. admin.example.net. 1 7200 3600 1209600 3600"),
+		},
+	},
+}
+
+func TestLookupNSECWildcardDenialAfterGlue(t *testing.T) {
+	const origin = "example.org."
+	zone, err := Parse(strings.NewReader(dbExampleOrgWildcardDenialGlue), origin, "stdin", 0)
+	if err != nil {
+		t.Fatalf("Expected no error when reading zone, got %q", err)
+	}
+
+	fm := File{Next: test.ErrorHandler(), Zones: Zones{Z: map[string]*Zone{origin: zone}, Names: []string{origin}}}
+	ctx := context.TODO()
+
+	for _, tc := range wildcardDenialGlueTestCases {
+		m := tc.Msg()
+
+		rec := dnstest.NewRecorder(&test.ResponseWriter{})
+		if _, err := fm.ServeDNS(ctx, rec, m); err != nil {
+			t.Errorf("Expected no error for %q/%d, got %v", tc.Qname, tc.Qtype, err)
+			continue
+		}
+
+		if err := test.SortAndCheck(rec.Msg, tc); err != nil {
+			t.Errorf("Test %q/%d: %v", tc.Qname, tc.Qtype, err)
+		}
+	}
+}
+
+// dbExampleOrgWildcardDenialGlue links the same names in its NSEC chain as
+// the sign plugin does for these records, skipping the glue below !. The
+// signatures and the DNSKEY records are left out.
+const dbExampleOrgWildcardDenialGlue = `
+example.org.		3600	IN	SOA	ns.example.net. admin.example.net. 1 7200 3600 1209600 3600
+example.org.		3600	IN	NS	ns.example.net.
+example.org.		3600	IN	NSEC	!.example.org. NS SOA RRSIG NSEC
+!.example.org.		3600	IN	NS	ns.!.example.org.
+!.example.org.		3600	IN	NSEC	b.example.org. NS RRSIG NSEC
+ns.!.example.org.	3600	IN	A	192.0.2.53
+b.example.org.		3600	IN	A	192.0.2.1
+b.example.org.		3600	IN	NSEC	d.example.org. A RRSIG NSEC
+d.example.org.		3600	IN	A	192.0.2.2
+d.example.org.		3600	IN	NSEC	example.org. A RRSIG NSEC
 `

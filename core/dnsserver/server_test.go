@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coredns/caddy/caddyfile"
 	"github.com/coredns/coredns/plugin"
 	"github.com/coredns/coredns/plugin/pkg/log"
 	"github.com/coredns/coredns/plugin/test"
@@ -118,6 +119,52 @@ func TestNewServer(t *testing.T) {
 	_, err = NewServerQUIC("127.0.0.1:53", []*Config{testConfig("quic", testPlugin{})})
 	if err != nil {
 		t.Errorf("Expected no error for NewServerQUIC, got %s", err)
+	}
+}
+
+func TestOnNewServer(t *testing.T) {
+	tcs := []struct {
+		name       string
+		blocks     [][]string // keys of each server block
+		numSockets int
+		want       int
+	}{
+		{"server", [][]string{{"test.:8053"}}, 1, 1},
+		{"server multisocket", [][]string{{"test.:8053"}}, 5, 5},
+		{"server multizone", [][]string{{"a.test.:8053", "b.test.:8053"}}, 1, 1},
+		{"server multizone multiblock", [][]string{{"a.test.:8053"}, {"b.test.:8053"}}, 1, 2},
+		{"multiserver", [][]string{{"a.test.:8053", "b.test.:8153"}}, 1, 2},
+		{"multiserver multizone", [][]string{{"a.test.:8053"}, {"b.test.:8153"}}, 1, 2},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			blocks := make([]caddyfile.ServerBlock, len(tc.blocks))
+			for i, keys := range tc.blocks {
+				blocks[i].Keys = keys
+			}
+			ctx := newContext(nil).(*dnsContext)
+			if _, err := ctx.InspectServerBlocks("Testfile", blocks); err != nil {
+				t.Fatalf("Got InspectServerBlocks()=%v", err)
+			}
+
+			var callCount int
+			for i := range blocks {
+				// Caddy runs plugin setup only for first key of config block.
+				cfg := ctx.keysToConfigs[keyForConfig(i, 0)]
+				cfg.NumSockets = tc.numSockets
+				cfg.OnNewServer(func(*Server) error {
+					callCount++
+					return nil
+				})
+			}
+
+			if _, err := ctx.MakeServers(); err != nil {
+				t.Fatalf("Got MakeServers()=%v", err)
+			}
+			if callCount != tc.want {
+				t.Errorf("Got callCount=%v, want %v", callCount, tc.want)
+			}
+		})
 	}
 }
 

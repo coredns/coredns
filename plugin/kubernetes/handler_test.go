@@ -421,6 +421,22 @@ var dnsTestCases = []kubeTestCase{
 	}},
 }
 
+func BenchmarkServeDNS(b *testing.B) {
+	k := New([]string{"cluster.local."})
+	k.APIConn = &APIConnServeTest{}
+	k.Next = test.NextHandler(dns.RcodeSuccess, nil)
+	k.Namespaces = map[string]struct{}{"testns": {}}
+	ctx := context.TODO()
+	m := new(dns.Msg)
+	m.SetQuestion("svc1.testns.svc.cluster.local.", dns.TypeA)
+	w := &test.ResponseWriter{}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		k.ServeDNS(ctx, w, m)
+	}
+}
+
 func TestServeDNS(t *testing.T) {
 	k := New([]string{"cluster.local."})
 	k.APIConn = &APIConnServeTest{}
@@ -716,7 +732,7 @@ func (APIConnServeTest) PodIndex(ip string) []*object.Pod {
 	}
 	a := []*object.Pod{
 		{
-			Namespace: "podns", Name: "foo", PodIP: "10.240.0.1",
+			Namespace: "podns", Name: "foo", PodIPs: []string{"10.240.0.1"},
 			Labels: map[string]string{
 				"app.kubernetes.io/name": "foo",
 				"bar":                    "baz",

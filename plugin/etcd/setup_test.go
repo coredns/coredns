@@ -91,6 +91,32 @@ func TestSetupEtcd(t *testing.T) {
 		}
 			`, false, "skydns", []string{"http://localhost:2379"}, "", "", "",
 		},
+		// min-lease-ttl greater than max-lease-ttl
+		{
+			`etcd {
+			endpoint http://localhost:2379
+			min-lease-ttl 2h
+			max-lease-ttl 1h
+		}
+			`, true, "", []string{""}, "min-lease-ttl", "", "",
+		},
+		// min-lease-ttl greater than the default max-lease-ttl
+		{
+			`etcd {
+			endpoint http://localhost:2379
+			min-lease-ttl 48h
+		}
+			`, true, "", []string{""}, "min-lease-ttl", "", "",
+		},
+		// max-lease-ttl smaller than the default min-lease-ttl (0 means default)
+		{
+			`etcd {
+			endpoint http://localhost:2379
+			min-lease-ttl 0
+			max-lease-ttl 10s
+		}
+			`, true, "", []string{""}, "min-lease-ttl", "", "",
+		},
 	}
 
 	for i, test := range tests {

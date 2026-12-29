@@ -52,18 +52,18 @@ func TestLookupOwnerNameWithDecimalEscape(t *testing.T) {
 	}
 }
 
-func TestCanonicalEscape(t *testing.T) {
-	cases := []struct {
-		in, want string
-	}{
-		{`has\046dot.campus.edu.`, `has\.dot.campus.edu.`},
-		{`has\.dot.campus.edu.`, `has\.dot.campus.edu.`},
-		{`plain.campus.edu.`, `plain.campus.edu.`},
-		{`a\009b.campus.edu.`, `a\009b.campus.edu.`}, // tab stays \DDD (unprintable)
-	}
-	for _, tc := range cases {
-		if got := canonicalEscape(tc.in); got != tc.want {
-			t.Errorf("canonicalEscape(%q) = %q, want %q", tc.in, got, tc.want)
+// TestInsertApexWithRawOrigin covers non-normalized origins.
+func TestInsertApexWithRawOrigin(t *testing.T) {
+	const db = `@ 60 IN SOA ns1.example. root.example. 1 7200 3600 1209600 3600
+@ 60 IN NS  ns1.example.
+`
+	for _, origin := range []string{"Campus.EDU.", `A@b.example.`} {
+		zone, err := Parse(strings.NewReader(db), origin, "stdin", 0)
+		if err != nil {
+			t.Fatalf("%s: Parse: %v", origin, err)
+		}
+		if len(zone.NS) != 1 {
+			t.Errorf("%s: expected apex NS to be recognized, got %d", origin, len(zone.NS))
 		}
 	}
 }

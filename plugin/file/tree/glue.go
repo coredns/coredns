@@ -1,6 +1,7 @@
 package tree
 
 import (
+	"github.com/coredns/coredns/plugin"
 	"github.com/coredns/coredns/plugin/file/rrutil"
 
 	"github.com/miekg/dns"
@@ -10,7 +11,7 @@ import (
 func (t *Tree) Glue(nsrrs []dns.RR, do bool) []dns.RR {
 	glue := []dns.RR{}
 	for _, rr := range nsrrs {
-		if ns, ok := rr.(*dns.NS); ok && dns.IsSubDomain(ns.Header().Name, ns.Ns) {
+		if ns, ok := rr.(*dns.NS); ok && plugin.Name(ns.Header().Name).Matches(ns.Ns) {
 			glue = append(glue, t.searchGlue(ns.Ns, do)...)
 		}
 	}

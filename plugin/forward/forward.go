@@ -40,9 +40,10 @@ const (
 type Forward struct {
 	concurrent int64 // atomic counters need to be first in struct for proper alignment
 
-	proxies    []*proxyPkg.Proxy
-	p          Policy
-	hcInterval time.Duration
+	proxies     []*proxyPkg.Proxy
+	p           Policy
+	hcInterval  time.Duration
+	startFailed bool
 
 	from    string
 	ignored []string
@@ -75,7 +76,8 @@ type Forward struct {
 	// the maximum allowed (maxConcurrent)
 	ErrLimitExceeded error
 
-	tapPlugins []*dnstap.Dnstap // when dnstap plugins are loaded, we use to this to send messages out.
+	tapPlugins       []*dnstap.Dnstap // when dnstap plugins are loaded, we use to this to send messages out.
+	qtypesForMetrics []uint16
 
 	Next plugin.Handler
 }

@@ -17,6 +17,9 @@
 # export DOCKER_PASSWORD=<pass>
 # export DOCKER_LOGIN=miek
 # make VERSION=x.y.z DOCKER=miek -f Makefile.docker release docker-push
+#
+# To refresh base images and load the results into the local Docker image store:
+# make VERSION=x.y.z DOCKER=local EXTRA_DOCKER_BUILD_ARGS="--pull --load" -f Makefile.docker release
 
 ifeq (, $(shell which curl))
     $(error "No curl in $$PATH, please install")
@@ -29,6 +32,8 @@ endif
 VERSION:=
 # DOCKER is the docker image repo we need to push to.
 DOCKER:=
+# Optional flags passed to each docker build after the architecture-specific arguments.
+EXTRA_DOCKER_BUILD_ARGS:=
 NAME:=coredns
 GITHUB:=https://github.com/coredns/coredns/releases/download
 # mips is not in LINUX_ARCH because it's not supported by docker manifest. Keep this list in sync with the one in Makefile.release
@@ -95,7 +100,7 @@ else
 	    if [ "$${arch}" = "mips64le" ]; then \
 	        DOCKER_ARGS="--build-arg=DEBIAN_IMAGE=debian:unstable-slim --build-arg=BASE=mips64le/debian:unstable-slim"; \
 	    fi; \
-	    DOCKER_BUILDKIT=1 docker build --platform=$${arch} -t $(DOCKER_IMAGE_NAME):$${arch}-$(VERSION) $${DOCKER_ARGS} build/docker/$${arch} ;\
+	    DOCKER_BUILDKIT=1 docker build --platform=$${arch} -t $(DOCKER_IMAGE_NAME):$${arch}-$(VERSION) $${DOCKER_ARGS} $(EXTRA_DOCKER_BUILD_ARGS) build/docker/$${arch} ;\
 	done
 endif
 

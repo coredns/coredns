@@ -96,6 +96,27 @@ func TestSetup(t *testing.T) {
 			false,
 		},
 		{
+			"Multiple Qtypes 2",
+			`acl example.org {
+				block type txt Any cname net 192.168.3.0/24
+			}`,
+			false,
+		},
+		{
+			"Reserved Qtypes",
+			`acl example.org {
+				block type None Reserved net 192.168.3.0/24
+			}`,
+			false,
+		},
+		{
+			"Lowercase none Qtype",
+			`acl example.org {
+				block type none net 192.168.3.0/24
+			}`,
+			true,
+		},
+		{
 			"Missing argument 1",
 			`acl {
 				block A net 192.168.0.0/16

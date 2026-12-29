@@ -3,11 +3,13 @@ package sign
 import (
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/rsa"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -15,7 +17,6 @@ import (
 	"github.com/coredns/coredns/core/dnsserver"
 
 	"github.com/miekg/dns"
-	"golang.org/x/crypto/ed25519"
 )
 
 // Pair holds DNSSEC key information, both the public and private components are stored here.
@@ -25,12 +26,17 @@ type Pair struct {
 	Private crypto.Signer
 }
 
-// keyParse reads the public and private key from disk.
-func keyParse(c *caddy.Controller) ([]Pair, error) {
+// keyFile matches K<name>+<alg>+<id>.key, where <name> can hold a "+" too. Keys with any other name
+// are only used when listed with "file".
+var keyFile = regexp.MustCompile(`^K(.+)\+\d+\+\d+\.key$`)
+
+// keyParse reads the public and private keys from disk and returns them per origin. Keys named
+// with "file" sign every origin; keys found with "directory" only sign the origin in their name.
+func keyParse(c *caddy.Controller, origins []string) ([][]Pair, error) {
 	if !c.NextArg() {
 		return nil, c.ArgErr()
 	}
-	pairs := []Pair{}
+	keys := make([][]Pair, len(origins))
 	config := dnsserver.GetConfig(c)
 
 	switch c.Val() {
@@ -56,13 +62,54 @@ func keyParse(c *caddy.Controller) ([]Pair, error) {
 			if err != nil {
 				return nil, err
 			}
-			pairs = append(pairs, pair)
+			for i := range keys {
+				keys[i] = append(keys[i], pair)
+			}
 		}
 	case "directory":
-		return nil, fmt.Errorf("directory: not implemented")
+		ds := c.RemainingArgs()
+		if len(ds) == 0 {
+			return nil, c.ArgErr()
+		}
+		for _, d := range ds {
+			dir := d
+			if !filepath.IsAbs(dir) && config.Root != "" {
+				dir = filepath.Join(config.Root, dir)
+			}
+
+			ks, err := filepath.Glob(filepath.Join(dir, "K*.key"))
+			if err != nil {
+				return nil, err
+			}
+			for _, k := range ks {
+				m := keyFile.FindStringSubmatch(filepath.Base(k))
+				if m == nil {
+					continue
+				}
+				// Skip keys of zones we don't sign.
+				name := m[1]
+				var owners []int
+				for i, origin := range origins {
+					if strings.EqualFold(dns.Fqdn(name), origin) {
+						owners = append(owners, i)
+					}
+				}
+				if len(owners) == 0 {
+					continue
+				}
+				base := strings.TrimSuffix(k, ".key")
+				pair, err := readKeyPair(base+".key", base+".private")
+				if err != nil {
+					return nil, err
+				}
+				for _, i := range owners {
+					keys[i] = append(keys[i], pair)
+				}
+			}
+		}
 	}
 
-	return pairs, nil
+	return keys, nil
 }
 
 func readKeyPair(public, private string) (Pair, error) {
@@ -70,6 +117,7 @@ func readKeyPair(public, private string) (Pair, error) {
 	if err != nil {
 		return Pair{}, err
 	}
+	defer rk.Close()
 	b, err := io.ReadAll(rk)
 	if err != nil {
 		return Pair{}, err
@@ -90,6 +138,7 @@ func readKeyPair(public, private string) (Pair, error) {
 	if err != nil {
 		return Pair{}, err
 	}
+	defer rp.Close()
 	privkey, err := dnskey.(*dns.DNSKEY).ReadPrivateKey(rp, private)
 	if err != nil {
 		return Pair{}, err

@@ -34,6 +34,7 @@ func TestParse(t *testing.T) {
 		{`rewrite stop`, true, ""},
 		{`rewrite continue`, true, ""},
 		{`rewrite stop name regex [bad[ bar answer name bar foo`, true, ""},
+		{`rewrite name exact front.example. café.example.`, false, ""},
 	}
 
 	for i, test := range tests {
