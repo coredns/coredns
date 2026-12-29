@@ -1,6 +1,8 @@
 package tree
 
 import (
+	"slices"
+
 	"github.com/coredns/coredns/plugin"
 
 	"github.com/miekg/dns"
@@ -32,8 +34,9 @@ func (e *Elem) Types() []uint16 {
 	return t
 }
 
-// Type returns the RRs with type qtype from e.
-func (e *Elem) Type(qtype uint16) []dns.RR { return e.m[qtype] }
+// Type returns the RRs with type qtype from e. The returned slice has no spare capacity,
+// so that appending to it never writes into e, which concurrent lookups share.
+func (e *Elem) Type(qtype uint16) []dns.RR { return slices.Clip(e.m[qtype]) }
 
 // TypeForWildcard returns the RRs with type qtype from e. The ownername returned is set to qname.
 func (e *Elem) TypeForWildcard(qtype uint16, qname string) []dns.RR {
