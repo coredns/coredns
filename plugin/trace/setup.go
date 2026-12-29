@@ -27,6 +27,8 @@ func setup(c *caddy.Controller) error {
 
 	c.OnStartup(t.OnStartup)
 	c.OnShutdown(t.OnShutdown)
+	c.OnRestart(t.OnRestart)
+	c.OnRestartFailed(t.OnRestartFailed)
 
 	return nil
 }

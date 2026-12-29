@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -522,3 +523,44 @@ func (u *unready) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg
 }
 
 const inUse = "address already in use"
+
+func TestReloadClosesZipkinReporter(t *testing.T) {
+	spans := make(chan struct{}, 1)
+	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		select {
+		case spans <- struct{}{}:
+		default:
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer collector.Close()
+
+	// With a one hour batch interval, the span of the query below only reaches
+	// the collector when the reporter of the first instance is closed.
+	corefile := `.:0 {
+		trace zipkin ` + collector.URL + `/api/v2/spans {
+			zipkin_max_batch_interval 1h
+		}
+		whoami
+	}`
+	c, udp, _, err := CoreDNSServerAndPorts(corefile)
+	if err != nil {
+		t.Fatalf("Could not get CoreDNS serving instance: %s", err)
+	}
+	send(t, udp)
+
+	c1, err := c.Restart(NewInput(`.:0 {
+		bind 127.0.0.1
+		whoami
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c1.Stop()
+
+	select {
+	case <-spans:
+	case <-time.After(20 * time.Second):
+		t.Fatal("The Zipkin reporter of the reloaded instance was not closed: its span was never sent")
+	}
+}
