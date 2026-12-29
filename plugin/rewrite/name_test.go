@@ -406,10 +406,145 @@ func TestRemapStringRewriter(t *testing.T) {
 		{"example.net.", "example.net."},
 		{"com.", "com."}, // shorter than orig
 		{"", ""},
+		{"EXAMPLE.COM.", "example.org."},
+		{"sub.EXAMPLE.COM.", "sub.example.org."},
+		{"SUB.Example.Com.", "SUB.example.org."},
+		{"notEXAMPLE.COM.", "notEXAMPLE.COM."},
+		{`caf\195\169.EXAMPLE.COM.`, `caf\195\169.example.org.`},
 	}
 	for _, tc := range tests {
 		if got := r.rewriteString(tc.src); got != tc.expected {
 			t.Errorf("rewriteString(%q) = %q, expected %q", tc.src, got, tc.expected)
+		}
+	}
+
+	// RFC 4343 §3 folds ASCII A-Z/a-z only; non-ASCII UTF-8 bytes must not fold.
+	nonASCII := newRemapStringRewriter("café.com.", "example.org.")
+	if got := nonASCII.rewriteString("cafÉ.com."); got != "cafÉ.com." {
+		t.Errorf("rewriteString(%q) = %q, expected %q", "cafÉ.com.", got, "cafÉ.com.")
+	}
+	longS := newRemapStringRewriter("s.example.com.", "example.org.")
+	if got := longS.rewriteString("ſ.example.com."); got != "ſ.example.com." {
+		t.Errorf("rewriteString(%q) = %q, expected %q", "ſ.example.com.", got, "ſ.example.com.")
+	}
+}
+
+func TestSuffixStringRewriter(t *testing.T) {
+	r := newSuffixStringRewriter(".com.", ".com.internal.domain.")
+
+	tests := []struct {
+		src      string
+		expected string
+	}{
+		{"example.com.", "example.com.internal.domain."},
+		{"EXAMPLE.COM.", "EXAMPLE.com.internal.domain."},
+		{"Test1.Example.CoM.", "Test1.Example.com.internal.domain."},
+		{".COM.", ".com.internal.domain."},
+		{"example.1com.", "example.1com."},
+		{"com.", "com."},
+		{"", ""},
+	}
+	for _, tc := range tests {
+		if got := r.rewriteString(tc.src); got != tc.expected {
+			t.Errorf("rewriteString(%q) = %q, expected %q", tc.src, got, tc.expected)
+		}
+	}
+
+	nonASCII := newSuffixStringRewriter(".café.", ".example.org.")
+	if got := nonASCII.rewriteString("sub.cafÉ."); got != "sub.cafÉ." {
+		t.Errorf("rewriteString(%q) = %q, expected %q", "sub.cafÉ.", got, "sub.cafÉ.")
+	}
+}
+
+func TestRewriteNameAutoAnswerCaseInsensitive(t *testing.T) {
+	ctx := t.Context()
+
+	tests := []struct {
+		args           []string
+		question       string
+		answerName     string
+		answerTarget   string
+		expectedName   string
+		expectedTarget string
+	}{
+		{
+			args:           []string{"exact", "coredns.rocks", "service.consul", "answer", "auto"},
+			question:       "coredns.rocks.",
+			answerName:     "SERVICE.CONSUL.",
+			answerTarget:   "SUB.SERVICE.CONSUL.",
+			expectedName:   "coredns.rocks.",
+			expectedTarget: "SUB.coredns.rocks.",
+		},
+		{
+			args:           []string{"prefix", "foo.", "bar.", "answer", "auto"},
+			question:       "foo.example.com.",
+			answerName:     "BAR.EXAMPLE.COM.",
+			answerTarget:   "SUB.BAR.EXAMPLE.COM.",
+			expectedName:   "foo.example.com.",
+			expectedTarget: "SUB.foo.example.com.",
+		},
+		{
+			args:           []string{"suffix", ".com.internal.domain", ".com", "answer", "auto"},
+			question:       "test1.example.com.internal.domain.",
+			answerName:     "TEST1.EXAMPLE.COM.",
+			answerTarget:   "TARGET.EXAMPLE.COM.",
+			expectedName:   "TEST1.EXAMPLE.com.internal.domain.",
+			expectedTarget: "TARGET.EXAMPLE.com.internal.domain.",
+		},
+		{
+			args:           []string{"substring", "service", "svc", "answer", "auto"},
+			question:       "a.service.example.com.",
+			answerName:     "A.SVC.EXAMPLE.COM.",
+			answerTarget:   "SUB.A.SVC.EXAMPLE.COM.",
+			expectedName:   "a.service.example.com.",
+			expectedTarget: "SUB.a.service.example.com.",
+		},
+		{
+			args:           []string{"regex", `(.*)\.coredns\.rocks`, "{1}.coredns.maps", "answer", "auto"},
+			question:       "foo.coredns.rocks.",
+			answerName:     "FOO.COREDNS.MAPS.",
+			answerTarget:   "SUB.FOO.COREDNS.MAPS.",
+			expectedName:   "foo.coredns.rocks.",
+			expectedTarget: "SUB.foo.coredns.rocks.",
+		},
+	}
+
+	for i, tc := range tests {
+		r, err := newNameRule("stop", tc.args...)
+		if err != nil {
+			t.Fatalf("Test %d: Expected no error, got %s", i, err)
+		}
+
+		next := plugin.HandlerFunc(func(_ context.Context, w dns.ResponseWriter, req *dns.Msg) (int, error) {
+			resp := new(dns.Msg)
+			resp.SetReply(req)
+			resp.Answer = []dns.RR{
+				&dns.CNAME{
+					Hdr:    dns.RR_Header{Name: tc.answerName, Rrtype: dns.TypeCNAME, Class: dns.ClassINET, Ttl: 60},
+					Target: tc.answerTarget,
+				},
+			}
+			return dns.RcodeSuccess, w.WriteMsg(resp)
+		})
+
+		rw := Rewrite{Next: next, Rules: []Rule{r}}
+		m := new(dns.Msg)
+		m.SetQuestion(tc.question, dns.TypeA)
+
+		rec := dnstest.NewRecorder(&test.ResponseWriter{})
+		if _, err := rw.ServeDNS(ctx, rec, m); err != nil {
+			t.Fatalf("Test %d: Expected no error, got %s", i, err)
+		}
+
+		rr, ok := rec.Msg.Answer[0].(*dns.CNAME)
+		if !ok {
+			t.Fatalf("Test %d: Expected CNAME answer, got %T", i, rec.Msg.Answer[0])
+		}
+		if rr.Hdr.Name != tc.expectedName {
+			t.Errorf("Test %d: Expected answer name %q, got %q", i, tc.expectedName, rr.Hdr.Name)
+		}
+		if rr.Target != tc.expectedTarget {
+			t.Errorf("Test %d: Expected answer target %q, got %q", i, tc.expectedTarget, rr.Target)
 		}
 	}
 }
