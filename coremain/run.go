@@ -68,6 +68,8 @@ func Run() {
 		os.Exit(0)
 	}
 
+	setMemoryLimit()
+
 	// Get Corefile input
 	corefile, err := caddy.LoadCaddyfile(serverType)
 	if err != nil {
