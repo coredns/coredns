@@ -549,7 +549,10 @@ func TestReloadClosesZipkinReporter(t *testing.T) {
 	}
 	send(t, udp)
 
-	c1, err := c.Restart(NewInput(corefile))
+	c1, err := c.Restart(NewInput(`.:0 {
+		bind 127.0.0.1
+		whoami
+	}`))
 	if err != nil {
 		t.Fatal(err)
 	}
