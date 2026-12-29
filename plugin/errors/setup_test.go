@@ -44,6 +44,12 @@ func TestErrorsParse(t *testing.T) {
 		    consolidate 1 .*
 		  }`, true, 0, false},
 		{`errors {
+		    consolidate -5s .*
+		  }`, true, 0, false},
+		{`errors {
+		    consolidate 0s .*
+		  }`, true, 0, false},
+		{`errors {
 		    consolidate 1m ())
 		  }`, true, 0, false},
 		{`errors {
