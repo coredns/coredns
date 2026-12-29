@@ -55,7 +55,7 @@ func (rd *ready) onStartup() error {
 			io.WriteString(w, "Shutting down")
 			return
 		}
-		ready, notReadyPlugins := plugins.Ready()
+		ready, notReadyPlugins := plugins.Ready(portOf(rd.Addr))
 		if ready {
 			w.WriteHeader(http.StatusOK)
 			io.WriteString(w, http.StatusText(http.StatusOK))
