@@ -43,14 +43,27 @@ func (h *health) OnStartup() error {
 	}
 
 	h.healthURI.Path = "/health"
-	if h.healthURI.Host == "" {
-		// while we can listen on multiple network interfaces, we need to pick one to poll
-		h.healthURI.Host = "localhost"
-	}
 
 	ln, err := reuseport.Listen("tcp", h.Addr)
 	if err != nil {
 		return err
+	}
+
+	host := h.healthURI.Hostname()
+	port := h.healthURI.Port()
+	if port == "0" {
+		if _, p, splitErr := net.SplitHostPort(ln.Addr().String()); splitErr == nil {
+			port = p
+		}
+	}
+	if host == "" {
+		// while we can listen on multiple network interfaces, we need to pick one to poll
+		host = "localhost"
+	}
+	if port != "" {
+		h.healthURI.Host = net.JoinHostPort(host, port)
+	} else {
+		h.healthURI.Host = host
 	}
 
 	h.ln = ln
