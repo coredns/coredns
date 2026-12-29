@@ -70,7 +70,9 @@ The _geoip_ plugin supports MaxMind DB (`.mmdb`) databases that provide City or 
 
 Both IPv4-only and IPv6 databases are supported. In IPv6 databases, IPv4 records must be accessible under `::/96`, as described in the [MaxMind DB specification](https://maxmind.github.io/MaxMind-DB/#ipv4-addresses-in-an-ipv6-tree). An IPv4-mapped IPv6 alias (`::ffff:0:0/96`) is optional.
 
-Free and commercial GeoIP `.mmdb` files are commonly available from vendors like [MaxMind](https://dev.maxmind.com/geoip/docs/databases), [IPinfo](https://ipinfo.io/developers/database-download), and [IPtoASN](https://iptoasn.com/) which is [Public Domain-licensed](https://opendatacommons.org/licenses/pddl/1-0/).
+Free and commercial GeoIP `.mmdb` files are commonly available from vendors like [MaxMind](https://dev.maxmind.com/geoip/docs/databases), [IP2Location LITE](https://download.ip2location.com/lite/), [IPinfo](https://ipinfo.io/developers/database-download), and [IPtoASN](https://iptoasn.com/) which is [Public Domain-licensed](https://opendatacommons.org/licenses/pddl/1-0/).
+
+IP2Location publishes free [IP2Location LITE](https://download.ip2location.com/lite/) City (`DB11`) and ASN (`ASN`) databases in `.mmdb` format that work directly with the _geoip_ plugin (updated on the 1st and 15th of each month; optional registration at [ip2location.com](https://www.ip2location.com/register?id=lite) provides a token for scripted downloads). IP2Location LITE databases are licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) and require the following attribution: "This site or product includes IP2Location LITE data available from https://www.ip2location.com."
 
 ## Syntax
 
