@@ -13,6 +13,10 @@ import (
 
 // ServeDNS implements the Handler interface.
 func (m *Metrics) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+	vars.RequestsStarted.Inc()
+	vars.RequestsInFlight.Inc()
+	defer vars.RequestsInFlight.Dec()
+
 	state := request.Request{W: w, Req: r}
 
 	// Capture the original request size before any plugins modify it

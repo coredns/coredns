@@ -7,7 +7,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
 
-// Request* and Response* are the prometheus counters and gauges we are using for exporting metrics.
+// Request* and Response* are the Prometheus metrics for DNS requests and responses.
 var (
 	RequestCount = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: plugin.Namespace,
@@ -15,6 +15,20 @@ var (
 		Name:      "requests_total",
 		Help:      "Counter of DNS requests made per zone, protocol and family.",
 	}, []string{"server", "zone", "view", "proto", "family", "type"})
+
+	RequestsStarted = promauto.NewCounter(prometheus.CounterOpts{
+		Namespace: plugin.Namespace,
+		Subsystem: subsystem,
+		Name:      "requests_started_total",
+		Help:      "Number of requests that entered the monitored DNS handler chain.",
+	})
+
+	RequestsInFlight = promauto.NewGauge(prometheus.GaugeOpts{
+		Namespace: plugin.Namespace,
+		Subsystem: subsystem,
+		Name:      "requests_in_flight",
+		Help:      "Number of requests still executing in the monitored DNS handler chain.",
+	})
 
 	RequestDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{
 		Namespace:                   plugin.Namespace,

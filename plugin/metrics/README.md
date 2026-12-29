@@ -15,6 +15,8 @@ the following metrics are exported:
 * `coredns_build_info{version, revision, goversion}` - info about CoreDNS itself.
 * `coredns_panics_total{}` - total number of panics.
 * `coredns_dns_requests_total{server, zone, view, proto, family, type}` - total query count.
+* `coredns_dns_requests_started_total` - requests that entered the monitored handler chain, counted before downstream plugins run. Requests rejected before the chain are excluded.
+* `coredns_dns_requests_in_flight` - requests currently executing in the monitored handler chain. Both new metrics are process-wide.
 * `coredns_dns_request_duration_seconds{server, zone, view}` - duration to process each query.
 * `coredns_dns_request_size_bytes{server, zone, view, proto}` - size of the request in bytes. Uses the original size before any plugin rewrites.
 * `coredns_dns_do_requests_total{server, view, zone}` -  queries that have the DO bit set
@@ -22,6 +24,7 @@ the following metrics are exported:
 * `coredns_dns_responses_total{server, zone, view, rcode, plugin}` - response per zone, rcode and plugin.
 * `coredns_dns_https_responses_total{server, status}` - responses per server and http status code.
 * `coredns_dns_quic_responses_total{server, status}` - responses per server and QUIC application code.
+* `coredns_cgroup_memory_bytes{kind}` - selected memory counters for the Linux cgroup v2 containing the CoreDNS process, when readable through the standard cgroup mount. Kinds are `anon`, `anon_thp`, `file`, `kernel_stack`, and `sock`. Some categories overlap, so use them individually.
 * `coredns_plugin_enabled{server, zone, view, name}` - indicates whether a plugin is enabled on per server, zone and view basis.
 
 Almost each counter has a label `zone` which is the zonename used for the request/response.

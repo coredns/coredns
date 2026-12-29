@@ -20,12 +20,14 @@ import (
 	"time"
 
 	"github.com/coredns/coredns/plugin"
+	"github.com/coredns/coredns/plugin/metrics/vars"
 	"github.com/coredns/coredns/plugin/pkg/dnstest"
 	"github.com/coredns/coredns/plugin/test"
 
 	"github.com/miekg/dns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/exporter-toolkit/web"
 )
 
@@ -519,12 +521,25 @@ func TestMetrics(t *testing.T) {
 			tc.qtype = dns.TypeA
 		}
 		req.SetQuestion(tc.qname, tc.qtype)
-		met.Next = tc.next
+		started := testutil.ToFloat64(vars.RequestsStarted)
+		inFlight := testutil.ToFloat64(vars.RequestsInFlight)
+		met.Next = plugin.HandlerFunc(func(ctx context.Context, w dns.ResponseWriter, req *dns.Msg) (int, error) {
+			if got := testutil.ToFloat64(vars.RequestsStarted); got != started+1 {
+				t.Errorf("Test %d: requests started during handler = %v, want %v", i, got, started+1)
+			}
+			if got := testutil.ToFloat64(vars.RequestsInFlight); got != inFlight+1 {
+				t.Errorf("Test %d: requests in flight during handler = %v, want %v", i, got, inFlight+1)
+			}
+			return tc.next.ServeDNS(ctx, w, req)
+		})
 
 		rec := dnstest.NewRecorder(&test.ResponseWriter{})
 		_, err := met.ServeDNS(ctx, rec, req)
 		if err != nil {
 			t.Fatalf("Test %d: Expected no error, but got %s", i, err)
+		}
+		if got := testutil.ToFloat64(vars.RequestsInFlight); got != inFlight {
+			t.Errorf("Test %d: requests in flight after handler = %v, want %v", i, got, inFlight)
 		}
 
 		result := test.Scrape("http://" + ListenAddr + "/metrics")
