@@ -205,26 +205,25 @@ func sameRRset(have, want []dns.RR) bool {
 	// Treat each section as a set. Zone files and UPDATE messages should not
 	// contain duplicate RRs, but ignoring duplicates here follows the RFC's
 	// RRset semantics and avoids making comparison depend on wire ordering.
-	have = uniqueRecords(have)
+	// Only want is bounded by max_update_records, so stop at the first record
+	// of have that it lacks instead of comparing have with itself.
 	want = uniqueRecords(want)
-	if len(have) != len(want) {
+	if len(have) < len(want) {
 		return false
 	}
-	used := make([]bool, len(have))
-	for _, wanted := range want {
-		found := false
-		for i, actual := range have {
-			if !used[i] && sameRR(actual, wanted) {
-				used[i] = true
-				found = true
-				break
-			}
-		}
-		if !found {
+	seen := make([]bool, len(want))
+	missing := len(want)
+	for _, actual := range have {
+		i := findRR(want, actual)
+		if i < 0 {
 			return false
 		}
+		if !seen[i] {
+			seen[i] = true
+			missing--
+		}
 	}
-	return true
+	return missing == 0
 }
 
 func uniqueRecords(records []dns.RR) []dns.RR {

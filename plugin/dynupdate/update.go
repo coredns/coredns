@@ -132,6 +132,18 @@ func (d *DynUpdate) updateLocked(key string, prerequisites, updates []dns.RR) (b
 }
 
 func (d *DynUpdate) checkPrerequisites(prerequisites []dns.RR) int {
+	if len(prerequisites) == 0 {
+		return dns.RcodeSuccess
+	}
+	// One pass over the zone: scanning it again for every prerequisite would
+	// keep the zone locked for the product of both sizes.
+	names := make(map[string]struct{})
+	rrsets := make(map[rrsetKey][]dns.RR)
+	for _, rr := range d.records {
+		key := rrsetKey{name: canonicalName(rr.Header().Name), rrType: rr.Header().Rrtype}
+		names[key.name] = struct{}{}
+		rrsets[key] = append(rrsets[key], rr)
+	}
 	valueDependent := make(map[rrsetKey][]dns.RR)
 	for _, rr := range prerequisites {
 		if rr == nil {
@@ -148,16 +160,20 @@ func (d *DynUpdate) checkPrerequisites(prerequisites []dns.RR) int {
 			return dns.RcodeNotImplemented
 		}
 
+		key := rrsetKey{name: canonicalName(h.Name), rrType: h.Rrtype}
+		_, nameInUse := names[key.name]
+		rrsetExists := len(rrsets[key]) != 0
+
 		switch h.Class {
 		case dns.ClassANY:
 			if h.Rdlength != 0 || !validPrerequisiteType(h.Rrtype, true) {
 				return dns.RcodeFormatError
 			}
 			if h.Rrtype == dns.TypeANY {
-				if !d.nameInUse(h.Name) {
+				if !nameInUse {
 					return dns.RcodeNameError
 				}
-			} else if !d.rrsetExists(h.Name, h.Rrtype) {
+			} else if !rrsetExists {
 				return dns.RcodeNXRrset
 			}
 
@@ -166,10 +182,10 @@ func (d *DynUpdate) checkPrerequisites(prerequisites []dns.RR) int {
 				return dns.RcodeFormatError
 			}
 			if h.Rrtype == dns.TypeANY {
-				if d.nameInUse(h.Name) {
+				if nameInUse {
 					return dns.RcodeYXDomain
 				}
-			} else if d.rrsetExists(h.Name, h.Rrtype) {
+			} else if rrsetExists {
 				return dns.RcodeYXRrset
 			}
 
@@ -177,7 +193,6 @@ func (d *DynUpdate) checkPrerequisites(prerequisites []dns.RR) int {
 			if !validPrerequisiteType(h.Rrtype, false) {
 				return dns.RcodeFormatError
 			}
-			key := rrsetKey{name: canonicalName(h.Name), rrType: h.Rrtype}
 			valueDependent[key] = append(valueDependent[key], rr)
 
 		default:
@@ -186,7 +201,7 @@ func (d *DynUpdate) checkPrerequisites(prerequisites []dns.RR) int {
 	}
 
 	for key, want := range valueDependent {
-		if !sameRRset(d.rrset(key.name, key.rrType), want) {
+		if !sameRRset(rrsets[key], want) {
 			return dns.RcodeNXRrset
 		}
 	}
