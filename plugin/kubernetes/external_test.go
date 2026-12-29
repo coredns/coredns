@@ -2,7 +2,9 @@ package kubernetes
 
 import (
 	"context"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/coredns/coredns/plugin/etcd/msg"
 	"github.com/coredns/coredns/plugin/kubernetes/object"
@@ -11,6 +13,10 @@ import (
 
 	"github.com/miekg/dns"
 	api "k8s.io/api/core/v1"
+	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/fake"
+	mcsClientsetFake "sigs.k8s.io/mcs-api/pkg/client/clientset/versioned/fake"
 )
 
 var extCases = []struct {
@@ -85,6 +91,20 @@ func TestExternal(t *testing.T) {
 				t.Errorf("Test %d, expected key %s, got %s", i, x, s.Key)
 			}
 		}
+	}
+}
+
+func TestExternalServicesNamespaceFilter(t *testing.T) {
+	k := New([]string{"cluster.local."})
+	k.APIConn = &external{}
+	k.Namespaces = map[string]struct{}{"otherns": {}}
+
+	services, headless := k.ExternalServices("example.org.", true)
+	if len(services) != 0 {
+		t.Errorf("Expected no services, got %d", len(services))
+	}
+	if len(headless) != 0 {
+		t.Errorf("Expected no headless services, got %d", len(headless))
 	}
 }
 
@@ -199,4 +219,96 @@ func (external) ServiceList() []*object.Service {
 func testRequest(name string) request.Request {
 	m := new(dns.Msg).SetQuestion(name, dns.TypeA)
 	return request.Request{W: &test.ResponseWriter{}, Req: m, Zone: "example.org."}
+}
+
+func TestExternalSerialNamespaceMembership(t *testing.T) {
+	const staleSerial = int64(100)
+
+	// waitSerialAbove waits until the external serial exceeds min and returns it.
+	waitSerialAbove := func(t *testing.T, c *dnsControl, min int64, action string) int64 {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if s := c.Modified(ModifiedExternal); s > min {
+				return s
+			}
+			time.Sleep(time.Millisecond)
+		}
+		t.Fatalf("external serial not updated after namespace %s", action)
+		return 0
+	}
+
+	setup := func(t *testing.T) (*dnsControl, kubernetes.Interface) {
+		t.Helper()
+		client := fake.NewClientset()
+		c := newdnsController(context.Background(), client, mcsClientsetFake.NewSimpleClientset().MulticlusterV1alpha1(), dnsControlOpts{
+			zones: []string{"cluster.local."},
+		})
+		go c.Run()
+		t.Cleanup(func() { c.Stop() })
+		for !c.HasSynced() {
+			time.Sleep(time.Millisecond)
+		}
+		return c, client
+	}
+	ns := &api.Namespace{ObjectMeta: meta.ObjectMeta{Name: "testns"}}
+
+	t.Run("namespace enters selector", func(t *testing.T) {
+		c, client := setup(t)
+		c.extModified.Store(staleSerial)
+		if _, err := client.CoreV1().Namespaces().Create(context.Background(), ns, meta.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		waitSerialAbove(t, c, staleSerial, "added")
+	})
+
+	t.Run("namespace leaves selector", func(t *testing.T) {
+		c, client := setup(t)
+		if _, err := client.CoreV1().Namespaces().Create(context.Background(), ns, meta.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		// Wait for the add callback to finish so it cannot satisfy the delete wait.
+		waitSerialAbove(t, c, 0, "added")
+		c.extModified.Store(staleSerial)
+		if err := client.CoreV1().Namespaces().Delete(context.Background(), ns.Name, meta.DeleteOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		waitSerialAbove(t, c, staleSerial, "deleted")
+	})
+
+	t.Run("successive changes get distinct serials", func(t *testing.T) {
+		c, client := setup(t)
+		if _, err := client.CoreV1().Namespaces().Create(context.Background(), ns, meta.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		added := waitSerialAbove(t, c, 0, "added")
+		if err := client.CoreV1().Namespaces().Delete(context.Background(), ns.Name, meta.DeleteOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		waitSerialAbove(t, c, added, "deleted")
+	})
+	t.Run("burst of changes does not run ahead of the clock", func(t *testing.T) {
+		c, client := setup(t)
+		for i := range 16 {
+			n := &api.Namespace{ObjectMeta: meta.ObjectMeta{Name: fmt.Sprintf("burst-%d", i)}}
+			if _, err := client.CoreV1().Namespaces().Create(context.Background(), n, meta.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := client.CoreV1().Namespaces().Delete(context.Background(), n.Name, meta.DeleteOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Let the informer deliver the events, then check the bound.
+		time.Sleep(200 * time.Millisecond)
+		if got, now := c.Modified(ModifiedExternal), time.Now().Unix(); got > now {
+			t.Errorf("external serial %d is ahead of the clock %d", got, now)
+		}
+		// A coalesced change must be published on a later tick without another event.
+		c.extMu.Lock()
+		pending, before := c.extPending, c.extModified.Load()
+		c.extMu.Unlock()
+		if pending {
+			waitSerialAbove(t, c, before, "burst (pending bump)")
+		}
+	})
 }
