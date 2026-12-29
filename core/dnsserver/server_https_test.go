@@ -731,11 +731,15 @@ func TestServeHTTPRejectsTSIGWithBadMAC(t *testing.T) {
 }
 
 func TestServeHTTPAcceptsValidTSIG(t *testing.T) {
-	buf := mustSignedTSIGQueryBytes(t, testTSIGKeyName, testTSIGSecret)
+	for _, keyName := range []string{testTSIGKeyName, "TSIG-Key."} {
+		t.Run(keyName, func(t *testing.T) {
+			buf := mustSignedTSIGQueryBytes(t, keyName, testTSIGSecret)
 
-	resp := testServerHTTPSRaw(t, testConfigWithTSIGStatusPlugin(), buf)
-	if resp.Rcode != dns.RcodeSuccess {
-		t.Fatalf("expected NOERROR for valid TSIG, got %s", dns.RcodeToString[resp.Rcode])
+			resp := testServerHTTPSRaw(t, testConfigWithTSIGStatusPlugin(), buf)
+			if resp.Rcode != dns.RcodeSuccess {
+				t.Fatalf("expected NOERROR for valid TSIG, got %s", dns.RcodeToString[resp.Rcode])
+			}
+		})
 	}
 }
 

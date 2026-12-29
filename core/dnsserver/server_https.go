@@ -254,9 +254,7 @@ func (s *ServerHTTPS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if tsig := msg.IsTsig(); tsig != nil {
-		if s.TsigSecret == nil {
-			dw.tsigStatus = dns.ErrSecret
-		} else if secret, ok := s.TsigSecret[tsig.Hdr.Name]; !ok {
+		if secret, ok := s.lookupTsigSecret(tsig.Hdr.Name); !ok {
 			dw.tsigStatus = dns.ErrSecret
 		} else {
 			dw.tsigStatus = dns.TsigVerify(raw, secret, "", false)

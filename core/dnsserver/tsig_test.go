@@ -44,3 +44,37 @@ func mustPackSignedTSIGQuery(t *testing.T, keyName, secret string, tsigTime int6
 	}
 	return wire
 }
+
+func TestServerLookupTsigSecret(t *testing.T) {
+	s := &Server{
+		TsigSecret: map[string]string{
+			"tsig-key.": "secret1",
+			"Raw-Key.":  "secret2",
+		},
+	}
+
+	tests := []struct {
+		name   string
+		secret string
+		ok     bool
+	}{
+		{"tsig-key.", "secret1", true},
+		{"TSIG-Key.", "secret1", true},
+		{"TSIG-KEY", "secret1", true},
+		{"Raw-Key.", "secret2", true},
+		{"unknown.", "", false},
+		{"UNKNOWN.", "", false},
+	}
+
+	for _, tc := range tests {
+		got, ok := s.lookupTsigSecret(tc.name)
+		if ok != tc.ok || got != tc.secret {
+			t.Errorf("lookupTsigSecret(%q) = (%q, %v), want (%q, %v)", tc.name, got, ok, tc.secret, tc.ok)
+		}
+	}
+
+	var empty Server
+	if got, ok := empty.lookupTsigSecret("tsig-key."); ok || got != "" {
+		t.Errorf("empty server lookupTsigSecret() = (%q, %v), want (\"\", false)", got, ok)
+	}
+}

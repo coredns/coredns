@@ -205,9 +205,7 @@ func (s *ServergRPC) Query(ctx context.Context, in *pb.DnsPacket) (*pb.DnsPacket
 	w := &gRPCresponse{localAddr: s.listenAddr, remoteAddr: remoteAddr, Msg: msg}
 
 	if tsig := msg.IsTsig(); tsig != nil {
-		if s.TsigSecret == nil {
-			w.tsigStatus = dns.ErrSecret
-		} else if secret, ok := s.TsigSecret[tsig.Hdr.Name]; !ok {
+		if secret, ok := s.lookupTsigSecret(tsig.Hdr.Name); !ok {
 			w.tsigStatus = dns.ErrSecret
 		} else {
 			w.tsigStatus = dns.TsigVerify(in.GetMsg(), secret, "", false)

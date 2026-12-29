@@ -361,18 +361,22 @@ func TestServeHTTP3RejectsTSIGWithBadMAC(t *testing.T) {
 }
 
 func TestServeHTTP3AcceptsValidTSIG(t *testing.T) {
-	cfg := testConfigWithTSIGCheckPluginHTTPS3(t, func(t *testing.T, err error) {
-		t.Helper()
-		if err != nil {
-			t.Fatalf("expected nil TsigStatus for valid TSIG, got %v", err)
-		}
-	})
+	for _, keyName := range []string{testTSIGKeyNameHTTPS3, "TSIG-Key."} {
+		t.Run(keyName, func(t *testing.T) {
+			cfg := testConfigWithTSIGCheckPluginHTTPS3(t, func(t *testing.T, err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatalf("expected nil TsigStatus for valid TSIG, got %v", err)
+				}
+			})
 
-	buf := mustPackSignedTSIGQuery(t, testTSIGKeyNameHTTPS3, testTSIGSecretHTTPS3, time.Now().Unix())
-	resp := testServerHTTPS3Raw(t, cfg, buf)
+			buf := mustPackSignedTSIGQuery(t, keyName, testTSIGSecretHTTPS3, time.Now().Unix())
+			resp := testServerHTTPS3Raw(t, cfg, buf)
 
-	if resp.Rcode != dns.RcodeSuccess {
-		t.Fatalf("expected NOERROR response from plugin, got %s", dns.RcodeToString[resp.Rcode])
+			if resp.Rcode != dns.RcodeSuccess {
+				t.Fatalf("expected NOERROR response from plugin, got %s", dns.RcodeToString[resp.Rcode])
+			}
+		})
 	}
 }
 

@@ -275,9 +275,7 @@ func (s *ServerQUIC) serveQUICStream(stream *quic.Stream, conn *quic.Conn) {
 	}
 
 	if tsig := req.IsTsig(); tsig != nil {
-		if s.TsigSecret == nil {
-			w.tsigStatus = dns.ErrSecret
-		} else if secret, ok := s.TsigSecret[tsig.Hdr.Name]; !ok {
+		if secret, ok := s.lookupTsigSecret(tsig.Hdr.Name); !ok {
 			w.tsigStatus = dns.ErrSecret
 		} else {
 			w.tsigStatus = dns.TsigVerify(buf, secret, "", false)

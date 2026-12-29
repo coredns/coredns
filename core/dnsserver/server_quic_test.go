@@ -1063,16 +1063,12 @@ func TestServerQUIC_ServeQUIC_TSIGValidSigLeavesTsigStatusNil(t *testing.T) {
 	const keyName = "tsig-key."
 	const secret = "MTIzNDU2Nzg5MDEyMzQ1Ng=="
 
-	called := make(chan struct{}, 1)
+	status := make(chan error, 1)
 
 	config := testConfig("quic", tsigStatusCheckPlugin{
-		t:      t,
-		called: called,
-		check: func(t *testing.T, got error) {
-			t.Helper()
-			if got != nil {
-				t.Fatalf("TsigStatus() = %v, want nil for valid TSIG MAC", got)
-			}
+		t: t,
+		check: func(_ *testing.T, got error) {
+			status <- got
 		},
 	})
 	config.TLSConfig = mustMakeQUICServerTLSConfig(t)
@@ -1114,34 +1110,41 @@ func TestServerQUIC_ServeQUIC_TSIGValidSigLeavesTsigStatusNil(t *testing.T) {
 	}
 	defer conn.CloseWithError(DoQCodeNoError, "")
 
-	stream, err := conn.OpenStreamSync(ctx)
-	if err != nil {
-		t.Fatalf("OpenStreamSync() failed: %v", err)
-	}
+	for _, wireKeyName := range []string{keyName, "TSIG-Key."} {
+		t.Run(wireKeyName, func(t *testing.T) {
+			stream, err := conn.OpenStreamSync(ctx)
+			if err != nil {
+				t.Fatalf("OpenStreamSync() failed: %v", err)
+			}
 
-	wire := mustPackSignedTSIGQuery(t, keyName, secret, time.Now().Unix())
+			wire := mustPackSignedTSIGQuery(t, wireKeyName, secret, time.Now().Unix())
 
-	if _, err := stream.Write(AddPrefix(wire)); err != nil {
-		t.Fatalf("stream.Write() failed: %v", err)
-	}
-	if err := stream.Close(); err != nil {
-		t.Fatalf("stream.Close() failed: %v", err)
-	}
+			if _, err := stream.Write(AddPrefix(wire)); err != nil {
+				t.Fatalf("stream.Write() failed: %v", err)
+			}
+			if err := stream.Close(); err != nil {
+				t.Fatalf("stream.Close() failed: %v", err)
+			}
 
-	respWire, err := readDOQMessage(stream)
-	if err != nil {
-		t.Fatalf("readDOQMessage() failed: %v", err)
-	}
+			respWire, err := readDOQMessage(stream)
+			if err != nil {
+				t.Fatalf("readDOQMessage() failed: %v", err)
+			}
 
-	resp := new(dns.Msg)
-	if err := resp.Unpack(respWire); err != nil {
-		t.Fatalf("response unpack failed: %v", err)
-	}
+			resp := new(dns.Msg)
+			if err := resp.Unpack(respWire); err != nil {
+				t.Fatalf("response unpack failed: %v", err)
+			}
 
-	select {
-	case <-called:
-	case <-time.After(5 * time.Second):
-		t.Fatal("ServeDNS() was not called")
+			select {
+			case got := <-status:
+				if got != nil {
+					t.Fatalf("TsigStatus() = %v, want nil for valid TSIG MAC", got)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("ServeDNS() was not called")
+			}
+		})
 	}
 }
 

@@ -592,17 +592,13 @@ func TestServergRPC_Query_TSIGValidLeavesTsigStatusNil(t *testing.T) {
 	const keyName = "tsig-key."
 	const secret = "MTIzNDU2Nzg5MDEyMzQ1Ng=="
 
-	called := make(chan struct{}, 1)
+	status := make(chan error, 1)
 
 	server, err := NewServergRPC("127.0.0.1:0", []*Config{
 		testConfig("grpc", tsigStatusCheckPlugin{
-			t:      t,
-			called: called,
-			check: func(t *testing.T, got error) {
-				t.Helper()
-				if got != nil {
-					t.Fatalf("TsigStatus() = %v, want nil", got)
-				}
+			t: t,
+			check: func(_ *testing.T, got error) {
+				status <- got
 			},
 		}),
 	})
@@ -621,25 +617,32 @@ func TestServergRPC_Query_TSIGValidLeavesTsigStatusNil(t *testing.T) {
 	ctx := peer.NewContext(context.Background(), &peer.Peer{Addr: tcpAddr})
 	server.listenAddr = tcpAddr
 
-	wire := mustPackSignedTSIGQuery(t, keyName, secret, time.Now().Unix())
+	for _, wireKeyName := range []string{keyName, "TSIG-Key."} {
+		t.Run(wireKeyName, func(t *testing.T) {
+			wire := mustPackSignedTSIGQuery(t, wireKeyName, secret, time.Now().Unix())
 
-	resp, err := server.Query(ctx, &pb.DnsPacket{Msg: wire})
-	if err != nil {
-		t.Fatalf("Query() failed: %v", err)
-	}
+			resp, err := server.Query(ctx, &pb.DnsPacket{Msg: wire})
+			if err != nil {
+				t.Fatalf("Query() failed: %v", err)
+			}
 
-	select {
-	case <-called:
-	default:
-		t.Fatal("ServeDNS() was not called")
-	}
+			select {
+			case got := <-status:
+				if got != nil {
+					t.Fatalf("TsigStatus() = %v, want nil", got)
+				}
+			default:
+				t.Fatal("ServeDNS() was not called")
+			}
 
-	if len(resp.GetMsg()) == 0 {
-		t.Fatal("Query() returned empty message")
-	}
+			if len(resp.GetMsg()) == 0 {
+				t.Fatal("Query() returned empty message")
+			}
 
-	respMsg := new(dns.Msg)
-	if err := respMsg.Unpack(resp.GetMsg()); err != nil {
-		t.Fatalf("Failed to unpack response message: %v", err)
+			respMsg := new(dns.Msg)
+			if err := respMsg.Unpack(resp.GetMsg()); err != nil {
+				t.Fatalf("Failed to unpack response message: %v", err)
+			}
+		})
 	}
 }
