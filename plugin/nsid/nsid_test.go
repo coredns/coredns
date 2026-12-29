@@ -10,6 +10,7 @@ import (
 	"github.com/coredns/coredns/plugin/pkg/dnstest"
 	"github.com/coredns/coredns/plugin/test"
 	"github.com/coredns/coredns/plugin/whoami"
+	"github.com/coredns/coredns/request"
 
 	"github.com/miekg/dns"
 )
@@ -130,6 +131,41 @@ func TestNsidCache(t *testing.T) {
 						t.Errorf("Test %d: Expected answer %s, but got %s", i, tc.expectedReply, e.Nsid)
 					}
 				}
+			}
+		}
+	}
+}
+
+func TestNsidCopiesDo(t *testing.T) {
+	for _, do := range []bool{false, true} {
+		// "direct" checks the OPT record nsid writes itself. "scrubbed" puts
+		// the ScrubWriter in front, as the server does, which can set DO but
+		// never clear it.
+		for _, scrub := range []bool{false, true} {
+			req := new(dns.Msg)
+			req.SetQuestion(".", dns.TypeA)
+			req.SetEdns0(4096, do)
+			option := req.Extra[0].(*dns.OPT)
+			option.Option = append(option.Option, &dns.EDNS0_NSID{Code: dns.EDNS0NSID})
+
+			em := Nsid{Data: "NSID", Next: whoami.Whoami{}}
+			rec := dnstest.NewRecorder(&test.ResponseWriter{})
+			var w dns.ResponseWriter = rec
+			name := "direct"
+			if scrub {
+				w = request.NewScrubWriter(req, rec)
+				name = "scrubbed"
+			}
+			if _, err := em.ServeDNS(context.TODO(), w, req); err != nil {
+				t.Fatalf("%s DO=%t: unexpected error: %v", name, do, err)
+			}
+
+			opt := rec.Msg.IsEdns0()
+			if opt == nil {
+				t.Fatalf("%s DO=%t: expected an OPT record in the response", name, do)
+			}
+			if opt.Do() != do {
+				t.Errorf("%s DO=%t: expected DO bit %t in the response, got %t", name, do, do, opt.Do())
 			}
 		}
 	}
