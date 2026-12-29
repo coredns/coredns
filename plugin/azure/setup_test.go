@@ -83,6 +83,18 @@ func TestSetup(t *testing.T) {
         azure rg:example.org {
             subscription two
         }`, false, nil},
+		{`azure rg:example.org rg:Example.ORG {
+        }`, true, nil},
+		{`azure rg:example.org rg:example.org. {
+        }`, true, nil},
+		{`azure rg:example.org {
+            subscription one
+        }
+        azure rg:Example.ORG. {
+            subscription one
+        }`, true, nil},
+		{`azure rg1:example.org rg2:Example.ORG {
+        }`, false, map[string]bool{"rg1:example.org": false, "rg2:Example.ORG": false}},
 		{`azure a:bc.example ab:c.example`, false, nil},
 		{`azure resource_set:zone,zone2 {
 			access private

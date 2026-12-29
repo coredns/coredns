@@ -71,6 +71,24 @@ func testHandler() test.HandlerFunc {
 	}
 }
 
+func TestAddZoneNormalizesZoneNames(t *testing.T) {
+	h := newAzure(time.Minute)
+	clients := &zoneClients{}
+	h.addZone("rg1", "Example.ORG", false, clients)
+	h.addZone("rg2", "example.org.", true, clients)
+
+	if len(h.zoneNames) != 1 || h.zoneNames[0] != "example.org." {
+		t.Fatalf("Expected one normalized zone name, got %q", h.zoneNames)
+	}
+	zones := h.zones["example.org."]
+	if len(zones) != 2 {
+		t.Fatalf("Expected both zones under the normalized key, got %d", len(zones))
+	}
+	if zones[0].zone != "Example.ORG" || zones[1].zone != "example.org." {
+		t.Fatalf("Expected original zone names to be preserved, got %q and %q", zones[0].zone, zones[1].zone)
+	}
+}
+
 func TestAzure(t *testing.T) {
 	tests := []struct {
 		qname        string
