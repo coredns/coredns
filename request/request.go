@@ -238,6 +238,9 @@ func (r *Request) Scrub(reply *dns.Msg) *dns.Msg {
 		return nil
 	}
 
+	if r.Proto() == "udp" {
+		edns.TruncateOptions(reply, r.Size())
+	}
 	reply.Truncate(r.Size())
 
 	if reply.Compress {
