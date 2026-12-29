@@ -69,6 +69,16 @@ func TestSetupDnssec(t *testing.T) {
 				key file
 			}`, true, []string{"example.org."}, nil, false, defaultCap, "argument count",
 		},
+		{
+			`dnssec example.org {
+				cache_capacity 0
+			}`, true, []string{"example.org."}, nil, false, defaultCap, "cache_capacity",
+		},
+		{
+			`dnssec example.org {
+				cache_capacity -100
+			}`, true, []string{"example.org."}, nil, false, defaultCap, "cache_capacity",
+		},
 		{`dnssec
 		  dnssec`, true, nil, nil, false, defaultCap, ""},
 		{
