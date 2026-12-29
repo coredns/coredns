@@ -51,11 +51,15 @@ func setup(c *caddy.Controller) error {
 			if dnsName == "" || projectName == "" || hostedZone == "" {
 				return plugin.Error("clouddns", c.Errf("invalid zone %q", args[i]))
 			}
-			if _, ok := keyPairs[args[i]]; ok {
+			// DNS names are case-insensitive. A trailing dot and "Example.ORG"
+			// must not bypass the duplicate check or land in a second map key.
+			dnsName = plugin.Name(dnsName).Normalize()
+			pair := dnsName + ":" + projectName + ":" + hostedZone
+			if _, ok := keyPairs[pair]; ok {
 				return plugin.Error("clouddns", c.Errf("conflict zone %q", args[i]))
 			}
 
-			keyPairs[args[i]] = struct{}{}
+			keyPairs[pair] = struct{}{}
 			keys[dnsName] = append(keys[dnsName], projectName+":"+hostedZone)
 		}
 
