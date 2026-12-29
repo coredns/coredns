@@ -204,13 +204,14 @@ func (s *ServergRPC) Query(ctx context.Context, in *pb.DnsPacket) (*pb.DnsPacket
 
 	w := &gRPCresponse{localAddr: s.listenAddr, remoteAddr: remoteAddr, Msg: msg}
 
+	var signer tsigResponse
 	if tsig := msg.IsTsig(); tsig != nil {
 		if s.TsigSecret == nil {
 			w.tsigStatus = dns.ErrSecret
 		} else if secret, ok := s.TsigSecret[tsig.Hdr.Name]; !ok {
 			w.tsigStatus = dns.ErrSecret
 		} else {
-			w.tsigStatus = dns.TsigVerify(in.GetMsg(), secret, "", false)
+			w.tsigStatus = signer.verify(in.GetMsg(), tsig, secret)
 		}
 	}
 
@@ -218,7 +219,7 @@ func (s *ServergRPC) Query(ctx context.Context, in *pb.DnsPacket) (*pb.DnsPacket
 	dnsCtx = context.WithValue(dnsCtx, LoopKey{}, 0)
 	s.ServeDNS(dnsCtx, w, msg)
 
-	packed, err := w.Msg.Pack()
+	packed, err := signer.pack(w.Msg)
 	if err != nil {
 		return nil, err
 	}

@@ -254,13 +254,14 @@ func (s *ServerHTTPS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		dw.raddr = ra
 	}
 
+	var signer tsigResponse
 	if tsig := msg.IsTsig(); tsig != nil {
 		if s.TsigSecret == nil {
 			dw.tsigStatus = dns.ErrSecret
 		} else if secret, ok := s.TsigSecret[tsig.Hdr.Name]; !ok {
 			dw.tsigStatus = dns.ErrSecret
 		} else {
-			dw.tsigStatus = dns.TsigVerify(raw, secret, "", false)
+			dw.tsigStatus = signer.verify(raw, tsig, secret)
 		}
 	}
 
@@ -276,7 +277,12 @@ func (s *ServerHTTPS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	buf, _ := dw.Msg.Pack()
+	buf, err := signer.pack(dw.Msg)
+	if err != nil {
+		http.Error(w, "Failed to pack response", http.StatusInternalServerError)
+		s.countResponse(http.StatusInternalServerError)
+		return
+	}
 	mt, _ := response.Typify(dw.Msg, time.Now().UTC())
 	age := dnsutil.MinimalTTLWithMaximum(dw.Msg, mt, dnsutil.MaximumDefaultTTL)
 
