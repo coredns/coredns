@@ -39,6 +39,10 @@ func TestSetupHeader(t *testing.T) {
 			response set ra aa
 			query clear rd
 }`, false, ""},
+		{`header {
+			response set ad
+			query set cd
+}`, false, ""},
 	}
 
 	for i, test := range tests {
