@@ -21,10 +21,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - name: Build Docker Images
-        run: make VERSION=${RELEASE:1} DOCKER=coredns -f Makefile.docker release
-      - name: Show Docker Images
-        run: docker images
+      - name: Set up Buildx
+        run: docker buildx create --name coredns-sbom --driver docker-container --use --bootstrap
+      - name: Verify image publishing commands
+        run: bash ./test-docker-sbom-dry-run.sh
+      - name: Prepare Docker build contexts
+        run: make VERSION=${RELEASE:1} -f Makefile.docker image-download
       - name: Docker login
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         with:
@@ -35,3 +37,5 @@ jobs:
         env:
           DOCKER_LOGIN: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKER_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
+      - name: Show Docker Images
+        run: docker images
