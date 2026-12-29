@@ -2,6 +2,7 @@ package siit
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/coredns/caddy"
@@ -201,6 +202,21 @@ func TestSetupSiit(t *testing.T) {
 			if !reflect.DeepEqual(gotEam, test.wantEam) {
 				t.Errorf("Test %d expected eam %v, got %v", i+1, test.wantEam, gotEam)
 			}
+		}
+	}
+}
+
+func TestSetupSiitEamErrorNamesAddress(t *testing.T) {
+	for _, tc := range []struct{ args, want string }{
+		{"bad-v4 64:dead::1", `invalid IP address: "bad-v4"`},
+		{"10.0.0.1 bad-v6", `invalid IP address: "bad-v6"`},
+		{"2001:0DB8:0:0:0:0:0:1 64:dead::1", `invalid IPv4 address: "2001:0DB8:0:0:0:0:0:1"`},
+		{"10.0.0.1 ::ffff:192.0.2.1", `invalid IPv6 address: "::ffff:192.0.2.1"`},
+	} {
+		c := caddy.NewTestController("dns", "siit {\n eam "+tc.args+"\n}")
+		_, err := siitParse(c)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("eam %s: got %v, want %s", tc.args, err, tc.want)
 		}
 	}
 }
