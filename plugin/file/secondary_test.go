@@ -1,7 +1,9 @@
 package file
 
 import (
+	"context"
 	"fmt"
+	"net"
 	"testing"
 	"time"
 
@@ -102,6 +104,70 @@ func TestShouldTransfer(t *testing.T) {
 	}
 	if should {
 		t.Fatalf("ShouldTransfer should return false for serial: %d", soa.serial)
+	}
+	// Expired zone, serial equal and serial larger than the one of the primary
+	z.Expired = true
+	for _, serial := range []uint32{soa.serial, soa.serial + 1} {
+		z.SOA = test.SOA(fmt.Sprintf("%s IN SOA bla. bla. %d 0 0 0 0 ", testZone, serial))
+		should, err = z.shouldTransfer()
+		if err != nil {
+			t.Fatalf("Unable to run shouldTransfer: %v", err)
+		}
+		if !should {
+			t.Fatalf("ShouldTransfer should return true for an expired zone with serial: %d", serial)
+		}
+	}
+	// Expired zone, primary not reachable
+	s.Close()
+	if should, err = z.shouldTransfer(); should || err == nil {
+		t.Fatalf("ShouldTransfer should fail without a primary, got: %t, %v", should, err)
+	}
+}
+
+func TestExpiredZoneRecoversWithUnchangedSerial(t *testing.T) {
+	soa := soa{250}
+
+	s := dnstest.NewServer(soa.Handler)
+	defer s.Close()
+
+	// A NOTIFY is only accepted from the address of a primary.
+	host, _, err := net.SplitHostPort(s.Addr)
+	if err != nil {
+		t.Fatalf("Unable to split server address: %v", err)
+	}
+	z := NewZone(testZone, "test")
+	z.TransferFrom = []string{s.Addr}
+	if err := z.TransferIn(nil); err != nil {
+		t.Fatalf("Unable to run TransferIn: %v", err)
+	}
+	f := File{Zones: Zones{Z: map[string]*Zone{testZone: z}, Names: []string{testZone}}}
+
+	query := func() int {
+		m := new(dns.Msg)
+		m.SetQuestion(testZone, dns.TypeA)
+		rec := dnstest.NewRecorder(&test.ResponseWriter{})
+		rcode, err := f.ServeDNS(context.TODO(), rec, m)
+		if err != nil {
+			t.Fatalf("Unexpected error: %v", err)
+		}
+		if rcode == dns.RcodeSuccess && len(rec.Msg.Answer) == 0 {
+			t.Fatal("Expected an answer from the zone")
+		}
+		return rcode
+	}
+
+	z.Expired = true
+	if rcode := query(); rcode != dns.RcodeServerFailure {
+		t.Fatalf("Expected SERVFAIL from an expired zone, got %s", dns.RcodeToString[rcode])
+	}
+
+	notify := new(dns.Msg)
+	notify.SetNotify(testZone)
+	if _, err := f.ServeDNS(context.TODO(), &test.ResponseWriter{RemoteIP: host}, notify); err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	if rcode := query(); rcode != dns.RcodeSuccess {
+		t.Fatalf("Expected the zone to be served after the transfer, got %s", dns.RcodeToString[rcode])
 	}
 }
 

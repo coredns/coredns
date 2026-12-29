@@ -89,6 +89,7 @@ Transfer:
 
 // shouldTransfer checks the primaries of zone, retrieves the SOA record, checks the current serial
 // and the remote serial and will return true if the remote one is higher than the locally configured one.
+// A zone that has no data yet, or whose data has expired, is transferred whatever the remote serial is.
 func (z *Zone) shouldTransfer() (bool, error) {
 	c := new(dns.Client)
 	c.Net = "tcp" // do this query over TCP to minimize spoofing
@@ -116,8 +117,10 @@ Transfer:
 	if serial == -1 {
 		return false, Err
 	}
-	soa := z.getSOA()
-	if soa == nil {
+	z.RLock()
+	soa, expired := z.SOA, z.Expired
+	z.RUnlock()
+	if soa == nil || expired {
 		return true, Err
 	}
 	return less(soa.Serial, uint32(serial)), Err // #nosec G115 -- serial fits in uint32 per DNS RFC
