@@ -4,6 +4,7 @@ package chaos
 
 import (
 	"sort"
+	"unicode/utf8"
 
 	"github.com/coredns/caddy"
 	"github.com/coredns/coredns/core/dnsserver"
@@ -38,14 +39,15 @@ func parse(c *caddy.Controller) (string, []string, error) {
 		} else if len(args) == 1 {
 			version = trim(args[0])
 		} else {
-			version = args[0]
+			version = trim(args[0])
 			authorSet := make(map[string]struct{})
 			for _, a := range args[1:] {
-				authorSet[a] = struct{}{}
+				// Trim before deduplicating so authors that only differ
+				// past the limit don't end up in the list twice.
+				authorSet[trim(a)] = struct{}{}
 			}
 			list := make([]string, 0, len(authorSet))
 			for k := range authorSet {
-				k = trim(k) // limit size to 255 chars
 				list = append(list, k)
 			}
 			sort.Strings(list)
@@ -61,11 +63,17 @@ func parse(c *caddy.Controller) (string, []string, error) {
 	return version, Owners, nil
 }
 
+// trim limits s to 255 bytes, the most a single TXT string can hold,
+// without splitting a multi-byte rune at the cut.
 func trim(s string) string {
 	if len(s) < 256 {
 		return s
 	}
-	return s[:255]
+	s = s[:255]
+	for !utf8.ValidString(s) {
+		s = s[:len(s)-1]
+	}
+	return s
 }
 
 var chaosVersion string
