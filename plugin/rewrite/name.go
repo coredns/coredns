@@ -63,7 +63,7 @@ func newRemapStringRewriter(orig, replacement string) stringRewriter {
 }
 
 func (r *remapStringRewriter) rewriteString(src string) string {
-	if src == r.orig {
+	if equalFoldASCII(src, r.orig) {
 		return r.replacement
 	}
 	// src is a sub domain of orig when orig sits at the end of src with a label
@@ -72,7 +72,7 @@ func (r *remapStringRewriter) rewriteString(src string) string {
 	// dot-prefixed string. Caching that string on the rewriter is not an option:
 	// responseRuleFor constructs a rewriter per rewritten request, so the cost
 	// would land on every request to save work on every record.
-	if i := len(src) - len(r.orig); i > 0 && src[i-1] == '.' && src[i:] == r.orig {
+	if i := len(src) - len(r.orig); i > 0 && src[i-1] == '.' && equalFoldASCII(src[i:], r.orig) {
 		return src[:i] + r.replacement
 	}
 	return src
@@ -91,10 +91,37 @@ func newSuffixStringRewriter(orig, replacement string) stringRewriter {
 }
 
 func (r *suffixStringRewriter) rewriteString(src string) string {
-	if before, ok := strings.CutSuffix(src, r.suffix); ok {
-		return before + r.replacement
+	if i := len(src) - len(r.suffix); i >= 0 && equalFoldASCII(src[i:], r.suffix) {
+		return src[:i] + r.replacement
 	}
 	return src
+}
+
+// equalFoldASCII compares two DNS names case-insensitively for ASCII letters
+// only (RFC 4343 §3), without allocating.
+func equalFoldASCII(a, b string) bool {
+	if a == b {
+		return true
+	}
+	if len(a) != len(b) {
+		return false
+	}
+	for i := len(a) - 1; i >= 0; i-- {
+		ac, bc := a[i], b[i]
+		if ac == bc {
+			continue
+		}
+		if ac >= 'A' && ac <= 'Z' {
+			ac |= 'a' - 'A'
+		}
+		if bc >= 'A' && bc <= 'Z' {
+			bc |= 'a' - 'A'
+		}
+		if ac != bc {
+			return false
+		}
+	}
+	return true
 }
 
 // nameRewriterResponseRule maps a record name according to a stringRewriter.
