@@ -70,6 +70,9 @@ func setup(c *caddy.Controller) error {
 				if err != nil {
 					return plugin.Error("proxyproto", fmt.Errorf("udp_session_tracking: invalid duration %q: %w", v[0], err))
 				}
+				if d <= 0 {
+					return plugin.Error("proxyproto", fmt.Errorf("udp_session_tracking: invalid duration %q: must be positive", v[0]))
+				}
 				sessionTrackingTTL = d
 				if len(v) == 2 {
 					n, err := strconv.Atoi(v[1])
