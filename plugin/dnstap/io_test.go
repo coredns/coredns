@@ -44,28 +44,40 @@ func (l *MockLogger) WarnLog() string {
 	return l.warnLog
 }
 
+// accept serves dnstap connections on l until it has decoded count messages.
+// It runs in its own goroutine, so it reports failures with t.Error.
 func accept(t *testing.T, l net.Listener, count int) {
 	t.Helper()
-	server, err := l.Accept()
-	if err != nil {
-		t.Fatalf("Server accepted: %s", err)
+	// Do not wait forever for a client that never connects.
+	if d, ok := l.(interface{ SetDeadline(time.Time) error }); ok {
+		d.SetDeadline(time.Now().Add(10 * time.Second))
 	}
-	dec, err := fs.NewDecoder(server, &fs.DecoderOptions{
-		ContentType:   []byte("protobuf:dnstap.Dnstap"),
-		Bidirectional: true,
-	})
-	if err != nil {
-		t.Fatalf("Server decoder: %s", err)
-	}
-
-	for range count {
-		if _, err := dec.Decode(); err != nil {
-			t.Errorf("Server decode: %s", err)
+	for count > 0 {
+		server, err := l.Accept()
+		if err != nil {
+			t.Errorf("Server accepted: %s", err)
+			return
 		}
-	}
+		dec, err := fs.NewDecoder(server, &fs.DecoderOptions{
+			ContentType:   []byte("protobuf:dnstap.Dnstap"),
+			Bidirectional: true,
+		})
+		if err != nil {
+			// The client gives up on a handshake that exceeds its short
+			// tcpTimeout, which a slow runner can cause, and reconnects.
+			server.Close()
+			continue
+		}
 
-	if err := server.Close(); err != nil {
-		t.Error(err)
+		for ; count > 0; count-- {
+			if _, err := dec.Decode(); err != nil {
+				t.Errorf("Server decode: %s", err)
+			}
+		}
+
+		if err := server.Close(); err != nil {
+			t.Error(err)
+		}
 	}
 }
 
@@ -225,12 +237,10 @@ func TestReconnect(t *testing.T) {
 		defer l.Close()
 
 		var wg sync.WaitGroup
-		wg.Add(1)
 		messageCount := 5
-		go func() {
+		wg.Go(func() {
 			accept(t, l, messageCount)
-			wg.Done()
-		}()
+		})
 
 		for range messageCount {
 			time.Sleep(100 * time.Millisecond)
