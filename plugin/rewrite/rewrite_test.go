@@ -1202,3 +1202,55 @@ func TestRewriteEDNS0RevertDoesNotLeakThroughScrubWriter(t *testing.T) {
 		}
 	}
 }
+
+func TestRewriteContinueRestoresQuestion(t *testing.T) {
+	tests := []struct {
+		rule  []string
+		name  string
+		qtype uint16
+		class uint16
+	}{
+		{[]string{"type", "ANY", "A"}, "web.corp.example.", dns.TypeANY, dns.ClassINET},
+		{[]string{"class", "CH", "IN"}, "web.corp.example.", dns.TypeA, dns.ClassCHAOS},
+		{[]string{"name", "prefix", "web", "www"}, "web.corp.example.", dns.TypeA, dns.ClassINET},
+		{[]string{"name", "suffix", ".corp.example.", ".svc.example."}, "web.corp.example.", dns.TypeA, dns.ClassINET},
+		{[]string{"name", "substring", "corp", "svc"}, "web.corp.example.", dns.TypeA, dns.ClassINET},
+		{[]string{"name", "regex", `(.*)\.corp\.example\.`, "{1}.svc.example."}, "web.corp.example.", dns.TypeA, dns.ClassINET},
+	}
+	// The next plugin writes the response itself, or leaves that to the server.
+	next := map[string]plugin.Handler{
+		"answer": plugin.HandlerFunc(msgPrinter),
+		"error":  test.NextHandler(dns.RcodeServerFailure, nil),
+	}
+
+	for _, mode := range []string{Stop, Continue} {
+		for _, tc := range tests {
+			for kind, handler := range next {
+				rule, err := newRule(append([]string{mode}, tc.rule...)...)
+				if err != nil {
+					t.Fatalf("%s %v: %v", mode, tc.rule, err)
+				}
+				rw := Rewrite{Next: handler, Rules: []Rule{rule}}
+
+				m := new(dns.Msg)
+				m.SetQuestion(tc.name, tc.qtype)
+				m.Question[0].Qclass = tc.class
+				want := m.Question[0]
+
+				rec := dnstest.NewRecorder(&test.ResponseWriter{})
+				rw.ServeDNS(context.TODO(), rec, m)
+
+				if m.Question[0] == want {
+					t.Errorf("%s %v, %s: the rule did not change the request", mode, tc.rule, kind)
+				}
+				if rec.Msg == nil {
+					t.Errorf("%s %v, %s: no response written", mode, tc.rule, kind)
+					continue
+				}
+				if got := rec.Msg.Question[0]; got != want {
+					t.Errorf("%s %v, %s: expected question %v, got %v", mode, tc.rule, kind, want, got)
+				}
+			}
+		}
+	}
+}
