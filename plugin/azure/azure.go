@@ -63,7 +63,7 @@ func newAzure(refresh time.Duration) *Azure {
 }
 
 func (h *Azure) addZone(group, name string, private bool, clients *zoneClients) {
-	fqdn := dns.Fqdn(name)
+	fqdn := plugin.Name(name).Normalize()
 	if _, ok := h.zones[fqdn]; !ok {
 		h.zoneNames = append(h.zoneNames, fqdn)
 	}

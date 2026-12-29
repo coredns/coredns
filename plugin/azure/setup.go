@@ -164,7 +164,9 @@ func parse(c *caddy.Controller) ([]zoneGroup, fall.F, time.Duration, error) {
 				return nil, fall, 0, c.Errf("invalid resource group/zone: %q", arg)
 			}
 			key := zoneKey{group: rg, name: name}
-			id := zoneID{env.subscription, key}
+			// Normalize only the conflict key so zone.zone keeps the spelling
+			// passed to the Azure ARM API.
+			id := zoneID{env.subscription, zoneKey{group: rg, name: plugin.Name(name).Normalize()}}
 			if seen[id] {
 				return nil, fall, 0, c.Errf("conflicting zone: %q", arg)
 			}
