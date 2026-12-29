@@ -80,7 +80,7 @@ The `weighted` policy selects one of the address record in the result list and m
 ## Metrics
 
 When the *prometheus* plugin is enabled, the following metrics describe time spent in
-the load balancing policy, excluding the downstream response write:
+the load balancing policy before answer limiting and the downstream response write:
 
 * `coredns_loadbalance_shuffles_in_flight` - number of responses currently executing the policy.
 * `coredns_loadbalance_shuffle_duration_seconds{answer_size}` - policy execution duration.
