@@ -216,6 +216,10 @@ func newdnsController(_ context.Context, kubeClient kubernetes.Interface, mcsCli
 	)
 
 	if len(opts.multiclusterZones) > 0 {
+		// Adds and deletes, including tombstones, affect the multicluster zone.
+		// Updates still need the usual comparison of the old and new objects.
+		modified := func(any) { dns.updateMultiClusterModified() }
+		mcHandler := cache.ResourceEventHandlerFuncs{AddFunc: modified, UpdateFunc: dns.Update, DeleteFunc: modified}
 		mcsEpReq, _ := labels.NewRequirement(mcs.LabelServiceName, selection.Exists, []string{})
 		mcsEpSelector := dns.selector
 		if mcsEpSelector == nil {
@@ -231,7 +235,7 @@ func newdnsController(_ context.Context, kubeClient kubernetes.Interface, mcsCli
 				kubeClient,
 			),
 			&discovery.EndpointSlice{},
-			epHandler,
+			object.LatencyHandler(mcHandler, dns.SvcIndex),
 			cache.Indexers{mcEpNameNamespaceIndex: mcEpNameNamespaceIndexFunc},
 			object.EndpointSliceToMultiClusterEndpoints,
 		)
@@ -244,7 +248,7 @@ func newdnsController(_ context.Context, kubeClient kubernetes.Interface, mcsCli
 				kubeClient,
 			),
 			&mcs.ServiceImport{},
-			cache.ResourceEventHandlerFuncs{AddFunc: dns.Add, UpdateFunc: dns.Update, DeleteFunc: dns.Delete},
+			mcHandler,
 			cache.Indexers{svcImportNameNamespaceIndex: svcImportNameNamespaceIndexFunc},
 			object.ToServiceImport,
 		)
