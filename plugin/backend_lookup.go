@@ -434,8 +434,8 @@ func MX(ctx context.Context, b ServiceBackend, zone string, state request.Reques
 				records = append(records, mx)
 			}
 			// Fake port to be 0 for address...
-			if ok := isDuplicate(dup, serv.Host, addr, 0); !ok {
-				extra = append(extra, newAddress(serv, serv.Host, ip, what))
+			if ok := isDuplicate(dup, mx.Mx, addr, 0); !ok {
+				extra = append(extra, newAddress(serv, mx.Mx, ip, what))
 			}
 		}
 	}
