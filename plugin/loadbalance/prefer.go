@@ -13,13 +13,20 @@ func reorderPreferredSubnets(msg *dns.Msg, subnets []*net.IPNet) *dns.Msg {
 }
 
 func reorderRecords(records []dns.RR, subnets []*net.IPNet) []dns.RR {
-	var cname, address, mx, rest []dns.RR
+	out := make([]dns.RR, 0, len(records))
+	if len(records) <= 1 {
+		return append(out, records...)
+	}
 
-	for _, r := range records {
+	var address, mx, rest []dns.RR
+	for i, r := range records {
 		switch r.Header().Rrtype {
 		case dns.TypeCNAME:
-			cname = append(cname, r)
+			out = append(out, r)
 		case dns.TypeA, dns.TypeAAAA:
+			if address == nil {
+				address = make([]dns.RR, 0, len(records)-i)
+			}
 			address = append(address, r)
 		case dns.TypeMX:
 			mx = append(mx, r)
@@ -28,40 +35,24 @@ func reorderRecords(records []dns.RR, subnets []*net.IPNet) []dns.RR {
 		}
 	}
 
-	sorted := sortBySubnetPriority(address, subnets)
+	// Compact the private address slice after each subnet. Only unmatched
+	// records reach the next subnet, in their original order.
+	for _, subnet := range subnets {
+		unmatched := address[:0]
+		for _, r := range address {
+			if ip := extractIP(r); ip != nil && subnet.Contains(ip) {
+				out = append(out, r)
+			} else {
+				unmatched = append(unmatched, r)
+			}
+		}
+		address = unmatched
+	}
 
-	out := append([]dns.RR{}, cname...)
-	out = append(out, sorted...)
+	out = append(out, address...)
 	out = append(out, mx...)
 	out = append(out, rest...)
 	return out
-}
-
-func sortBySubnetPriority(records []dns.RR, subnets []*net.IPNet) []dns.RR {
-	matched := make([]dns.RR, 0, len(records))
-	seen := make(map[int]bool)
-
-	for _, subnet := range subnets {
-		for i, r := range records {
-			if seen[i] {
-				continue
-			}
-			ip := extractIP(r)
-			if ip != nil && subnet.Contains(ip) {
-				matched = append(matched, r)
-				seen[i] = true
-			}
-		}
-	}
-
-	unmatched := make([]dns.RR, 0, len(records)-len(matched))
-	for i, r := range records {
-		if !seen[i] {
-			unmatched = append(unmatched, r)
-		}
-	}
-
-	return append(matched, unmatched...)
 }
 
 func extractIP(rr dns.RR) net.IP {
