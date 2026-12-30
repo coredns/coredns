@@ -54,6 +54,7 @@ func New(ctx context.Context, c route53Client, keys map[string][]string, refresh
 	zones := make(map[string][]*zone, len(keys))
 	zoneNames := make([]string, 0, len(keys))
 	for dns, hostedZoneIDs := range keys {
+		dns = plugin.Name(dns).Normalize()
 		for _, hostedZoneID := range hostedZoneIDs {
 			_, err := c.ListHostedZonesByName(ctx, &route53.ListHostedZonesByNameInput{
 				DNSName:      aws.String(dns),
