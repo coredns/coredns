@@ -619,9 +619,13 @@ func TestReadHostsPreservesCacheOnReadError(t *testing.T) {
 	hostsEntries.WithLabelValues(target).Set(99)
 	hostsReloadTime.Set(1234)
 
-	// Repeated failed reloads must preserve cached records, metadata, and metrics.
-	for range 2 {
+	// Repeated failed reloads must preserve cached records, metadata, and gauges.
+	failures := hostsReloadFailures.WithLabelValues(target)
+	for i := range 2 {
 		h.readHosts()
+		if got := testutil.ToFloat64(failures); got != float64(i+1) {
+			t.Fatalf("reload failures = %v, want %d", got, i+1)
+		}
 		assertHostIPv4(t, h, "old.example.", "192.0.2.1")
 		assertHostIPv4(t, h, "sub.wild.example.", "192.0.2.50")
 		assertHostIPv4(t, h, "inline.example.", "192.0.2.99")
@@ -653,6 +657,10 @@ func TestReadHostsPreservesCacheOnReadError(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.readHosts()
+	h.readHosts() // Unchanged file.
+	if got := testutil.ToFloat64(failures); got != 3 {
+		t.Fatalf("reload failures = %v, want 3 after two read errors and one open error", got)
+	}
 	assertHostIPv4(t, h, "recovered.example.", "192.0.2.3")
 	assertHostIPv4(t, h, "old.example.")
 	assertHostIPv4(t, h, "inline.example.", "192.0.2.99")
@@ -677,6 +685,9 @@ func TestReadHostsInitialFailureThenRecovers(t *testing.T) {
 	h := &Hostsfile{Origins: []string{"."}, hmap: newMap(), inline: newMap(), options: newOptions(), path: target}
 
 	h.readHosts()
+	if got := testutil.ToFloat64(hostsReloadFailures.WithLabelValues(target)); got != 1 {
+		t.Fatalf("initial reload failures = %v, want 1", got)
+	}
 	if h.size != 0 || !h.mtime.IsZero() || h.hmap.Len() != 0 {
 		t.Fatalf("after initial failure: size=%d mtime=%v len=%d, want 0/zero/0", h.size, h.mtime, h.hmap.Len())
 	}

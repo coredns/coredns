@@ -106,6 +106,9 @@ hosts [FILE [ZONES...]] {
 If monitoring is enabled (via the *prometheus* plugin) then the following metrics are exported:
 
 - `coredns_hosts_entries{}` - The combined number of entries in hosts and Corefile.
+- `coredns_hosts_reload_failed_total{hostsfile}` - Number of attempts that failed to open, stat, or
+  read the hosts file. Each failed attempt counts once, including the initial load and each poll
+  while the file is missing. Previously loaded records remain available until a successful reload.
 - `coredns_hosts_reload_timestamp_seconds{}` - The timestamp of the last reload of hosts file.
 
 ## Examples

@@ -122,15 +122,17 @@ type Hostsfile struct {
 
 // readHosts determines if the cached data needs to be updated based on the size and modification time of the hostsfile.
 func (h *Hostsfile) readHosts() {
+	failures := hostsReloadFailures.WithLabelValues(h.path)
 	file, err := os.Open(h.path)
 	if err != nil {
-		// We already log a warning if the file doesn't exist or can't be opened on setup. No need to return the error here.
+		failures.Inc()
 		return
 	}
 	defer file.Close()
 
 	stat, err := file.Stat()
 	if err != nil {
+		failures.Inc()
 		return
 	}
 	h.RLock()
@@ -144,6 +146,7 @@ func (h *Hostsfile) readHosts() {
 
 	newMap := h.parse(file)
 	if newMap == nil {
+		failures.Inc()
 		return
 	}
 	log.Debugf("Parsed hosts file into %d entries", newMap.Len())

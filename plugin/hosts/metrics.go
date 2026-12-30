@@ -8,6 +8,13 @@ import (
 )
 
 var (
+	hostsReloadFailures = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: plugin.Namespace,
+		Subsystem: "hosts",
+		Name:      "reload_failed_total",
+		Help:      "The number of failed attempts to open, stat, or read the hosts file.",
+	}, []string{"hostsfile"})
+
 	// hostsEntries is the combined number of entries in hosts and Corefile.
 	hostsEntries = promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Namespace: plugin.Namespace,
