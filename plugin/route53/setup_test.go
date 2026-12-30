@@ -53,6 +53,12 @@ func TestSetupRoute53(t *testing.T) {
 	}`, true},
 		{`route53 example.org:12345678 example.org:12345678 {
 	}`, true},
+		{`route53 example.org:12345678 Example.ORG:12345678 {
+	}`, true},
+		{`route53 example.org:12345678 example.org.:12345678 {
+	}`, true},
+		{`route53 example.org:12345678 Example.ORG.:87654321 {
+	}`, false},
 
 		{`route53 example.org:12345678 {
 	refresh 90

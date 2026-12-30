@@ -362,3 +362,37 @@ func TestUpdateZonesListsEachPageOnce(t *testing.T) {
 		}
 	}
 }
+
+func TestRoute53MixedCaseZones(t *testing.T) {
+	ctx := t.Context()
+
+	r, err := New(ctx, fakeRoute53{}, map[string][]string{
+		"org":  {"1357986420"},
+		"ORG.": {"1234567890"},
+	}, time.Minute)
+	if err != nil {
+		t.Fatalf("Failed to create route53: %v", err)
+	}
+	if err := r.Run(ctx); err != nil {
+		t.Fatalf("Failed to initialize route53: %v", err)
+	}
+
+	for _, tc := range []struct {
+		qname string
+		want  string
+	}{
+		{"example.org.", "example.org.	300	IN	A	1.2.3.4"},
+		{"other-example.org.", "other-example.org.	300	IN	A	3.5.7.9"},
+	} {
+		req := new(dns.Msg)
+		req.SetQuestion(tc.qname, dns.TypeA)
+		rec := dnstest.NewRecorder(&test.ResponseWriter{})
+
+		if _, err := r.ServeDNS(ctx, rec, req); err != nil {
+			t.Fatalf("Failed to serve %s: %v", tc.qname, err)
+		}
+		if rec.Rcode != dns.RcodeSuccess || len(rec.Msg.Answer) != 1 || rec.Msg.Answer[0].String() != tc.want {
+			t.Errorf("Query %s: got rcode=%d answer=%v, want %q", tc.qname, rec.Rcode, rec.Msg.Answer, tc.want)
+		}
+	}
+}

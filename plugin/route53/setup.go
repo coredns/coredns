@@ -51,7 +51,7 @@ var f = func(ctx context.Context, cfgOpts []func(*config.LoadOptions) error, cli
 
 func setup(c *caddy.Controller) error {
 	for c.Next() {
-		keyPairs := map[string]struct{}{}
+		keyPairs := map[[2]string]struct{}{}
 		keys := map[string][]string{}
 
 		// Route53 plugin attempts to load AWS credentials following default SDK chaining.
@@ -78,11 +78,13 @@ func setup(c *caddy.Controller) error {
 			if dns == "" || hostedZoneID == "" {
 				return plugin.Error("route53", c.Errf("invalid zone %q", args[i]))
 			}
-			if _, ok := keyPairs[args[i]]; ok {
+			dns = plugin.Name(dns).Normalize()
+			pair := [2]string{dns, hostedZoneID}
+			if _, ok := keyPairs[pair]; ok {
 				return plugin.Error("route53", c.Errf("conflict zone %q", args[i]))
 			}
 
-			keyPairs[args[i]] = struct{}{}
+			keyPairs[pair] = struct{}{}
 			keys[dns] = append(keys[dns], hostedZoneID)
 		}
 
