@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/coredns/caddy"
@@ -104,5 +105,19 @@ func TestSetupCloudDNS(t *testing.T) {
 		if err := setup(c); (err == nil) == test.expectedError {
 			t.Errorf("Unexpected errors: %v", err)
 		}
+	}
+}
+
+func TestSetupRejectsCaseInsensitiveDuplicateZone(t *testing.T) {
+	origF := f
+	f = func(_ context.Context, _ ...option.ClientOption) (gcpDNS, error) {
+		return fakeGCPClient{}, nil
+	}
+	defer func() { f = origF }()
+
+	c := caddy.NewTestController("dns", "clouddns example.org.:proj:zone1 Example.ORG:proj:zone1")
+	err := setup(c)
+	if err == nil || !strings.Contains(err.Error(), "conflict zone") {
+		t.Fatalf("expected conflict zone error, got: %v", err)
 	}
 }
