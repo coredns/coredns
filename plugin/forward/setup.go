@@ -120,8 +120,8 @@ func splitZone(host string) (newHost string, zone string) {
 			lastColon := strings.LastIndex(zone, ":")
 			newHost += zone[lastColon:]
 			zone = zone[:lastColon]
-			zone = strings.TrimSuffix(zone, "]")
 		}
+		zone = strings.TrimSuffix(zone, "]")
 	}
 	if trans != "" {
 		newHost = trans + "://" + newHost
