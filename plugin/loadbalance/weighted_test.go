@@ -500,6 +500,29 @@ func TestWeightedAddressSelection(t *testing.T) {
 	}
 }
 
+func TestWeightedAnswerOrder(t *testing.T) {
+	first := testutil.A("example.org. 60 IN A 192.0.2.1")
+	second := testutil.A("example.org. 60 IN A 192.0.2.2")
+	third := testutil.A("example.org. 60 IN A 192.0.2.3")
+	w := &weightedRR{
+		domains:   map[string]weights{"example.org.": {{address: third.A, value: 3}}},
+		randomGen: &fakeRandomGen{t: t, expectedLimit: 5},
+	}
+
+	// A draw of zero selects the highest weight, here the last address.
+	m := new(dns.Msg)
+	m.SetQuestion("example.org.", dns.TypeA)
+	m.Answer = []dns.RR{first, second, third}
+	weightedShuffle(m, w)
+	if want := []dns.RR{third, first, second}; !slices.Equal(m.Answer, want) {
+		t.Errorf("weighted answer = %v, want %v", m.Answer, want)
+	}
+	limitAnswers(m, 2)
+	if want := []dns.RR{third, first}; !slices.Equal(m.Answer, want) {
+		t.Errorf("limited answer = %v, want %v", m.Answer, want)
+	}
+}
+
 func BenchmarkWeightedRoundRobin(b *testing.B) {
 	answer := []dns.RR{
 		testutil.A("example.org. 60 IN A 192.0.2.1"),
