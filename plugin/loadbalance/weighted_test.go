@@ -520,3 +520,19 @@ func BenchmarkWeightedRoundRobin(b *testing.B) {
 		})
 	}
 }
+
+func TestWeightFileUpdateKeepsChecksumOnError(t *testing.T) {
+	testFile, rm, err := testutil.TempFile(".", missingWeightWRR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rm()
+
+	weighted := &weightedRR{fileName: testFile}
+	if err := weighted.updateWeights(); err == nil {
+		t.Fatal("expected parse error on first update, got nil")
+	}
+	if err := weighted.updateWeights(); err == nil {
+		t.Fatal("expected parse error on repeated update of unchanged invalid file, got nil")
+	}
+}

@@ -260,7 +260,6 @@ func (w *weightedRR) updateWeights() error {
 		// file contents has not changed
 		return nil
 	}
-	w.md5sum = md5sum
 	scanner := bufio.NewScanner(&buf)
 
 	// Parse the weight file contents
@@ -272,6 +271,7 @@ func (w *weightedRR) updateWeights() error {
 	// access to weights must be protected
 	w.mutex.Lock()
 	w.domains = domains
+	w.md5sum = md5sum
 	w.mutex.Unlock()
 
 	log.Infof("Successfully reloaded weight file %s", w.fileName)
