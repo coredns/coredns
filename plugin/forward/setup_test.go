@@ -173,6 +173,10 @@ func TestSplitZone(t *testing.T) {
 			"tls://[::1%example.net]:853", "tls://[::1]:853", "example.net",
 		}, {
 			"https://[::1%example.net]:443", "https://[::1]:443", "example.net",
+		}, {
+			"tls://[::1%example.net]", "tls://[::1]", "example.net",
+		}, {
+			"[::1%example.net]", "[::1]", "example.net",
 		},
 	}
 	for i, test := range tests {
