@@ -304,6 +304,43 @@ func TestAWithExternalCNAMELookupTruncated(t *testing.T) {
 	}
 }
 
+func TestTXTWithExternalCNAMELookupTruncated(t *testing.T) {
+	b := &mockBackend{
+		mockServices: func(_ctx context.Context, _state request.Request, _exact bool, _opt Options) ([]msg.Service, error) {
+			return []msg.Service{{Host: "alias.external."}}, nil
+		},
+		mockLookup: func(_ctx context.Context, _state request.Request, name string, typ uint16) (*dns.Msg, error) {
+			if name != "alias.external." || typ != dns.TypeTXT {
+				t.Fatalf("unexpected mockLookup: %s %d", name, typ)
+			}
+			m := new(dns.Msg)
+			m.Truncated = true
+			txt := &dns.TXT{Hdr: dns.RR_Header{Name: "alias.external.", Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: 10}, Txt: []string{"hello"}}
+			m.Answer = []dns.RR{txt}
+			return m, nil
+		},
+	}
+	req := new(dns.Msg)
+	req.SetQuestion("cname.example.org.", dns.TypeTXT)
+	state := request.Request{Req: req, W: &test.ResponseWriter{}}
+	recs, tc, err := TXT(context.Background(), b, "example.org.", state, nil, Options{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !tc {
+		t.Fatal("expected truncation true")
+	}
+	if len(recs) != 2 {
+		t.Fatalf("expected 2 records (CNAME+TXT), got %d", len(recs))
+	}
+	if _, ok := recs[0].(*dns.CNAME); !ok {
+		t.Fatalf("expected first record CNAME, got %T", recs[0])
+	}
+	if _, ok := recs[1].(*dns.TXT); !ok {
+		t.Fatalf("expected second record TXT, got %T", recs[1])
+	}
+}
+
 func TestAAAAWithInternalCNAMEChain(t *testing.T) {
 	// Build a short internal chain: n0 -> n1 -> final (AAAA)
 	names := []string{"c0.example.org.", "c1.example.org.", "final.example.org."}
