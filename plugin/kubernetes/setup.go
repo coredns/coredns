@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -256,6 +257,11 @@ func ParseStanza(c *caddy.Controller) (*Kubernetes, error) {
 			qps, err := strconv.ParseFloat(args[0], 32)
 			if err != nil {
 				return nil, c.Errf("invalid apiserver_qps %q: %v", args[0], err)
+			}
+			// NaN and Inf parse as floats but compare false against every bound,
+			// so reject them explicitly instead of letting them reach the rate limiter.
+			if math.IsNaN(qps) || math.IsInf(qps, 0) {
+				return nil, c.Errf("invalid apiserver_qps %q: must be a finite number", args[0])
 			}
 			if qps < 0 {
 				return nil, c.Errf("apiserver_qps must be >= 0")

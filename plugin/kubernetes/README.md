@@ -62,6 +62,7 @@ kubernetes [ZONES...] {
    This option is ignored if omitted. The cluster address in the `kubeconfig` is given preference.
 * `apiserver_qps` **QPS** sets the maximum queries per second (QPS) rate limit for requests.
    This allows you to control the rate at which the plugin sends requests to the API server to prevent overwhelming it.
+   The value must be finite and non-negative.
 * `apiserver_burst` **BURST** sets the maximum burst size for requests.
    This allows temporary spikes in request rate up to this value, even if it exceeds the QPS limit.
 * `apiserver_max_inflight` **MAX** sets the maximum number of concurrent in-flight requests.
