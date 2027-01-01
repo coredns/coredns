@@ -373,6 +373,10 @@ func newPrefetchResponseWriter(server string, req *dns.Msg, do, cd bool, c *Cach
 		ad:         true,
 		prefetch:   true,
 		remoteAddr: prefetchAddr,
+		// Refreshed entries honor the disable success/denial zones
+		// just like an ordinary cache miss does.
+		nexcept: c.nexcept,
+		pexcept: c.pexcept,
 	}
 	cw.state = request.Request{Req: req}
 	return cw

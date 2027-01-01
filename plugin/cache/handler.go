@@ -68,7 +68,8 @@ func (c *Cache) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) 
 			if !trackRefresh || i.beginRefresh(now, failureRecheck) {
 				refreshState := authenticatedRefreshState(state)
 				refreshState = dnssecRefreshState(refreshState, i.do)
-				crr := &ResponseWriter{ResponseWriter: w, Cache: c, state: refreshState, server: server, do: do, ad: ad, cd: cd, refreshItem: i}
+				crr := &ResponseWriter{ResponseWriter: w, Cache: c, state: refreshState, server: server, do: do, ad: ad, cd: cd, refreshItem: i,
+					nexcept: c.nexcept, pexcept: c.pexcept, wildcardFunc: wildcardFunc(ctx)}
 				if c.verifyStaleTimeout > 0 {
 					// Background verify: cache the response but do not write to the wire.
 					// On timeout, we serve the stale entry below and let the goroutine continue.
