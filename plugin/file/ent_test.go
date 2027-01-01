@@ -27,6 +27,19 @@ var entTestCases = []test.Case{
 			test.SOA("miek.nl.	1800	IN	SOA	linode.atoom.net. miek.miek.nl. 1282630057 14400 3600 604800 14400"),
 		},
 	},
+	{
+		// The closest encloser b.c.miek.nl. is an empty non-terminal, so the wildcard to deny is *.b.c.miek.nl.
+		Qname: "x.b.c.miek.nl.", Qtype: dns.TypeA, Do: true,
+		Rcode: dns.RcodeNameError,
+		Ns: []dns.RR{
+			test.NSEC("a.b.c.miek.nl.	14400	IN	NSEC	miek.nl. A RRSIG NSEC"),
+			test.RRSIG("a.b.c.miek.nl.	14400	IN	RRSIG	NSEC 8 5 14400 20160502144311 20160402144311 12051 miek.nl. lXgOqm9/jRRYvaG5jC1CDvTtGYxMr"),
+			test.NSEC("a.miek.nl.	14400	IN	NSEC	a.b.c.miek.nl. A RRSIG NSEC"),
+			test.RRSIG("a.miek.nl.	14400	IN	RRSIG	NSEC 8 3 14400 20160502144311 20160402144311 12051 miek.nl. d5XZEy6SUpq98ZKUlzqhAfkLI9pQPc="),
+			test.RRSIG("miek.nl.	1800	IN	RRSIG	SOA 8 2 1800 20160502144311 20160402144311 12051 miek.nl. KegoBxA3Tbrhlc4cEdkRiteIkOfsq"),
+			test.SOA("miek.nl.	1800	IN	SOA	linode.atoom.net. miek.miek.nl. 1282630057 14400 3600 604800 14400"),
+		},
+	},
 }
 
 func TestLookupEnt(t *testing.T) {

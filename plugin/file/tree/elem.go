@@ -21,6 +21,9 @@ func newElem(rr dns.RR) *Elem {
 	return &e
 }
 
+// NewEmptyElem returns an elem without RRs for the empty-non-terminal name.
+func NewEmptyElem(name string) *Elem { return &Elem{name: name} }
+
 // Types returns the types of the records in e. The returned list is not sorted.
 func (e *Elem) Types() []uint16 {
 	t := make([]uint16, len(e.m))
