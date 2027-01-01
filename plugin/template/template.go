@@ -162,6 +162,9 @@ func (h Handler) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg)
 		}
 
 		w.WriteMsg(msg)
+		if !plugin.ClientWrite(template.rcode) {
+			return dns.RcodeSuccess, nil
+		}
 		return template.rcode, nil
 	}
 
