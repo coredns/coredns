@@ -513,7 +513,7 @@ func TestLookupEmptyNonTerminalWildcard(t *testing.T) {
 
 	tc := emptyNonTerminalWildcardTestCases[0]
 	state := request.Request{W: &test.ResponseWriter{}, Req: tc.Msg()}
-	if _, _, _, result := zone.Lookup(ctx, state, tc.Qname); result != NoData {
+	if _, _, _, result, _ := zone.Lookup(ctx, state, tc.Qname); result != NoData {
 		t.Errorf("Expected NoData result for empty non-terminal wildcard, got %v", result)
 	}
 }

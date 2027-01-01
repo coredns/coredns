@@ -210,7 +210,7 @@ func TestLookUpNoDataResult(t *testing.T) {
 	for _, tc := range noDataTestCases {
 		m := tc.Msg()
 		state := request.Request{W: &test.ResponseWriter{}, Req: m}
-		_, _, _, result := fm.Z[testzone].Lookup(ctx, state, tc.Qname)
+		_, _, _, result, _ := fm.Z[testzone].Lookup(ctx, state, tc.Qname)
 		if result != NoData {
 			t.Errorf("Expected result == 3 but result == %v ", result)
 		}
@@ -573,6 +573,67 @@ func (refusedUpstream) Lookup(_ context.Context, _ request.Request, name string,
 	m.SetQuestion(name, typ)
 	m.Rcode = dns.RcodeRefused
 	return m, nil
+}
+
+// truncatedUpstream answers every lookup with a truncated response. The answer
+// is still present, matching how a resolver returns the records that fit in the
+// client's UDP buffer together with the TC bit.
+type truncatedUpstream struct{}
+
+func (truncatedUpstream) Lookup(_ context.Context, _ request.Request, name string, typ uint16) (*dns.Msg, error) {
+	m := new(dns.Msg)
+	m.SetQuestion(name, typ)
+	m.Response = true
+	m.Truncated = true
+	m.Answer = []dns.RR{test.A(name + " 3600 IN A 192.0.2.1")}
+	return m, nil
+}
+
+// TestLookupTruncatedUpstream checks that the TC bit of an upstream lookup for
+// a CNAME target is returned to the client instead of being dropped (#9040).
+func TestLookupTruncatedUpstream(t *testing.T) {
+	const origin = "example.org."
+	const db = `$ORIGIN example.org.
+@ 3600 IN SOA ns.example.org. admin.example.org. 1 7200 3600 1209600 3600
+@ 3600 IN NS ns.example.org.
+ns 3600 IN A 127.0.0.1
+www 3600 IN CNAME big.example.net.
+chain 3600 IN CNAME www.example.org.
+dname 3600 IN DNAME target.example.net.
+`
+	zone, err := Parse(strings.NewReader(db), origin, "stdin", 0)
+	if err != nil {
+		t.Fatalf("Expected no error when reading zone, got %q", err)
+	}
+	zone.Upstream = truncatedUpstream{}
+
+	fm := File{Next: test.ErrorHandler(), Zones: Zones{Z: map[string]*Zone{origin: zone}, Names: []string{origin}}}
+
+	tests := []struct {
+		qname      string
+		wantAnswer int
+	}{
+		{qname: "www.example.org.", wantAnswer: 2},
+		{qname: "chain.example.org.", wantAnswer: 3},
+		{qname: "foo.dname.example.org.", wantAnswer: 3},
+	}
+	for _, tc := range tests {
+		t.Run(tc.qname, func(t *testing.T) {
+			m := new(dns.Msg)
+			m.SetQuestion(tc.qname, dns.TypeA)
+
+			rec := dnstest.NewRecorder(&test.ResponseWriter{})
+			if _, err := fm.ServeDNS(context.Background(), rec, m); err != nil {
+				t.Fatalf("Expected no error, got %v", err)
+			}
+			if !rec.Msg.Truncated {
+				t.Error("Expected TC bit to be preserved")
+			}
+			if len(rec.Msg.Answer) != tc.wantAnswer {
+				t.Errorf("Expected %d answers, got %d: %v", tc.wantAnswer, len(rec.Msg.Answer), rec.Msg.Answer)
+			}
+		})
+	}
 }
 
 // TestLookupRefusedUpstream checks that a CNAME whose target lies outside every

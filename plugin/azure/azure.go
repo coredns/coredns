@@ -196,6 +196,7 @@ func (h *Azure) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) 
 	m.SetReply(r)
 	m.Authoritative = true
 	var result file.Result
+	var truncated bool
 	for _, z := range zones {
 		// Only the zone pointer itself needs to be guarded against a
 		// concurrent swap in updateZones; Lookup can run unlocked since it
@@ -204,7 +205,8 @@ func (h *Azure) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) 
 		zz := z.z
 		h.zMu.RUnlock()
 
-		m.Answer, m.Ns, m.Extra, result = zz.Lookup(ctx, state, qname)
+		m.Answer, m.Ns, m.Extra, result, truncated = zz.Lookup(ctx, state, qname)
+		m.Truncated = m.Truncated || truncated
 
 		// record type exists for this name (NODATA).
 		if len(m.Answer) != 0 || result == file.NoData {

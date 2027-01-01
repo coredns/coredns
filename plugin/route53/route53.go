@@ -120,6 +120,7 @@ func (h *Route53) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg
 	m.SetReply(r)
 	m.Authoritative = true
 	var result file.Result
+	var truncated bool
 	for _, hostedZone := range z {
 		// Only the zone pointer itself needs to be guarded against a
 		// concurrent swap in updateZones; Lookup can run unlocked since it
@@ -128,7 +129,8 @@ func (h *Route53) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg
 		h.zMu.RLock()
 		hz := hostedZone.z
 		h.zMu.RUnlock()
-		m.Answer, m.Ns, m.Extra, result = hz.Lookup(ctx, state, qname)
+		m.Answer, m.Ns, m.Extra, result, truncated = hz.Lookup(ctx, state, qname)
+		m.Truncated = m.Truncated || truncated
 
 		// Take the answer if it's non-empty OR if there is another
 		// record type exists for this name (NODATA).

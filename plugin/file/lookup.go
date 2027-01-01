@@ -30,8 +30,10 @@ const (
 )
 
 // Lookup looks up qname and qtype in the zone. When do is true DNSSEC records are included.
-// Three sets of records are returned, one for the answer, one for authority  and one for the additional section.
-func (z *Zone) Lookup(ctx context.Context, state request.Request, qname string) ([]dns.RR, []dns.RR, []dns.RR, Result) {
+// Three sets of records are returned, one for the answer, one for authority and one for the
+// additional section. The final value reports whether an upstream lookup used to complete
+// an alias response was truncated.
+func (z *Zone) Lookup(ctx context.Context, state request.Request, qname string) ([]dns.RR, []dns.RR, []dns.RR, Result, bool) {
 	qtype := state.QType()
 	do := state.Do()
 
@@ -40,17 +42,17 @@ func (z *Zone) Lookup(ctx context.Context, state request.Request, qname string) 
 	// is empty and we don't have a SOA record.
 	ap, tr := z.snapshot()
 	if ap.SOA == nil {
-		return nil, nil, nil, ServerFailure
+		return nil, nil, nil, ServerFailure, false
 	}
 
 	if plugin.Name(qname).Equal(z.origin) {
 		switch qtype {
 		case dns.TypeSOA:
-			return ap.soa(do), ap.ns(do), nil, Success
+			return ap.soa(do), ap.ns(do), nil, Success, false
 		case dns.TypeNS:
 			nsrrs := ap.ns(do)
 			glue := tr.Glue(nsrrs, do) // technically this isn't glue
-			return nsrrs, nil, glue, Success
+			return nsrrs, nil, glue, Success, false
 		}
 	}
 
@@ -68,7 +70,7 @@ func (z *Zone) Lookup(ctx context.Context, state request.Request, qname string) 
 		// illegal (wildcard cname with multiple identical records). For now it's more important
 		// to protect ourselves then to give the client a valid answer. We return with an error
 		// to let the server handle what to do.
-		return nil, nil, nil, ServerFailure
+		return nil, nil, nil, ServerFailure, false
 	}
 
 	// Lookup:
@@ -121,12 +123,13 @@ func (z *Zone) Lookup(ctx context.Context, state request.Request, qname string) 
 			if cname := synthesizeCNAME(state.Name(), dname.(*dns.DNAME)); cname != nil {
 				// A DNAME substitution that does not change the name can only loop.
 				if plugin.Name(cname.Hdr.Name).Equal(cname.Target) {
-					return nil, nil, nil, ServerFailure
+					return nil, nil, nil, ServerFailure, false
 				}
 
 				var (
 					answer, ns, extra []dns.RR
 					rcode             Result
+					truncated         bool
 				)
 
 				// We don't need to chase CNAME chain for synthesized CNAME
@@ -137,7 +140,7 @@ func (z *Zone) Lookup(ctx context.Context, state request.Request, qname string) 
 					rcode = Success
 				} else {
 					ctx = context.WithValue(ctx, dnsserver.LoopKey{}, loop+1)
-					answer, ns, extra, rcode = z.externalLookup(ctx, state, tr, elem, []dns.RR{cname})
+					answer, ns, extra, rcode, truncated = z.externalLookup(ctx, state, tr, elem, []dns.RR{cname})
 				}
 
 				if do {
@@ -150,7 +153,7 @@ func (z *Zone) Lookup(ctx context.Context, state request.Request, qname string) 
 				// if the DNAME is being employed as a substitution instruction.
 				answer = append(dnamerrs, answer...)
 
-				return answer, ns, extra, rcode
+				return answer, ns, extra, rcode, truncated
 			}
 			// The domain name that owns a DNAME record is allowed to have other RR types
 			// at that domain name, except those have restrictions on what they can coexist
@@ -159,7 +162,7 @@ func (z *Zone) Lookup(ctx context.Context, state request.Request, qname string) 
 
 		// If we see NS records, it means the name has been delegated.
 		if nsrrs, glue, ok := delegationFromElem(tr, elem, qname, qtype, do); ok {
-			return nil, nsrrs, glue, Delegation
+			return nil, nsrrs, glue, Delegation, false
 		}
 
 		i++
@@ -181,7 +184,7 @@ func (z *Zone) Lookup(ctx context.Context, state request.Request, qname string) 
 				nsec := typeFromElem(elem, dns.TypeNSEC, do)
 				ret = append(ret, nsec...)
 			}
-			return nil, ret, nil, NoData
+			return nil, ret, nil, NoData, false
 		}
 
 		// Additional section processing for MX, SRV. Check response and see if any of the names are in bailiwick -
@@ -194,7 +197,7 @@ func (z *Zone) Lookup(ctx context.Context, state request.Request, qname string) 
 			rrs = append(rrs, sigs...)
 		}
 
-		return rrs, ap.ns(do), additional, Success
+		return rrs, ap.ns(do), additional, Success, false
 	}
 
 	// Haven't found the original name.
@@ -202,7 +205,7 @@ func (z *Zone) Lookup(ctx context.Context, state request.Request, qname string) 
 	// Found a wildcard source of synthesis. It may be an empty non-terminal.
 	if wildName != "" && !closerENTExists(tr, qname, wildName) {
 		if wildElem == nil {
-			return nil, ap.soa(do), nil, NoData
+			return nil, ap.soa(do), nil, NoData, false
 		}
 
 		// set metadata value for the wildcard record that synthesized the result
@@ -233,7 +236,7 @@ func (z *Zone) Lookup(ctx context.Context, state request.Request, qname string) 
 					}
 				}
 			}
-			return nil, ret, nil, NoData
+			return nil, ret, nil, NoData, false
 		}
 
 		// Additional section processing for MX, SRV, SVCB, HTTPS. Check response
@@ -253,7 +256,7 @@ func (z *Zone) Lookup(ctx context.Context, state request.Request, qname string) 
 			sigs = rrutil.SubTypeSignature(sigs, qtype)
 			rrs = append(rrs, sigs...)
 		}
-		return rrs, auth, additional, Success
+		return rrs, auth, additional, Success, false
 	}
 
 	rcode := NameError
@@ -295,7 +298,7 @@ func (z *Zone) Lookup(ctx context.Context, state request.Request, qname string) 
 		}
 	}
 Out:
-	return nil, ret, nil, rcode
+	return nil, ret, nil, rcode, false
 }
 
 // closerENTExists reports whether there is an empty-non-terminal between the
@@ -387,7 +390,7 @@ func (z *Zone) authority(do bool, result Result) []dns.RR {
 // external names. It also runs additional-section processing on the resolved
 // answer so in-bailiwick SRV/MX/SVCB/HTTPS targets get their A/AAAA glue, like
 // the direct path.
-func (z *Zone) externalLookup(ctx context.Context, state request.Request, tr *tree.Tree, elem *tree.Elem, rrs []dns.RR) ([]dns.RR, []dns.RR, []dns.RR, Result) {
+func (z *Zone) externalLookup(ctx context.Context, state request.Request, tr *tree.Tree, elem *tree.Elem, rrs []dns.RR) ([]dns.RR, []dns.RR, []dns.RR, Result, bool) {
 	qtype := state.QType()
 	do := state.Do()
 
@@ -400,12 +403,12 @@ func (z *Zone) externalLookup(ctx context.Context, state request.Request, tr *tr
 	targetName := rrs[0].(*dns.CNAME).Target
 	elem, _ = tr.Search(targetName)
 	if ns, extra, ok := z.findDelegation(tr, targetName, qtype, do, elem); ok {
-		return rrs, ns, extra, Delegation
+		return rrs, ns, extra, Delegation, false
 	}
 	if elem == nil || (qtype == dns.TypeNS || qtype == dns.TypeSOA && plugin.Name(targetName).Equal(z.origin)) {
-		lookupRRs, result := z.doLookup(ctx, state, targetName, qtype)
+		lookupRRs, result, truncated := z.doLookup(ctx, state, targetName, qtype)
 		rrs = append(rrs, lookupRRs...)
-		return rrs, z.authority(do, result), z.additionalProcessing(rrs, do), result
+		return rrs, z.authority(do, result), z.additionalProcessing(rrs, do), result, truncated
 	}
 
 	i := 0
@@ -415,7 +418,7 @@ Redo:
 	if len(cname) > 0 {
 		// A CNAME that points to its own owner name can only loop.
 		if plugin.Name(cname[0].Header().Name).Equal(cname[0].(*dns.CNAME).Target) {
-			return nil, nil, nil, ServerFailure
+			return nil, nil, nil, ServerFailure, false
 		}
 
 		rrs = append(rrs, cname...)
@@ -428,17 +431,17 @@ Redo:
 		targetName := cname[0].(*dns.CNAME).Target
 		elem, _ = tr.Search(targetName)
 		if ns, extra, ok := z.findDelegation(tr, targetName, qtype, do, elem); ok {
-			return rrs, ns, extra, Delegation
+			return rrs, ns, extra, Delegation, false
 		}
 		if elem == nil || (qtype == dns.TypeNS || qtype == dns.TypeSOA && plugin.Name(targetName).Equal(z.origin)) {
-			lookupRRs, result := z.doLookup(ctx, state, targetName, qtype)
+			lookupRRs, result, truncated := z.doLookup(ctx, state, targetName, qtype)
 			rrs = append(rrs, lookupRRs...)
-			return rrs, z.authority(do, result), z.additionalProcessing(rrs, do), result
+			return rrs, z.authority(do, result), z.additionalProcessing(rrs, do), result, truncated
 		}
 
 		i++
 		if i > 8 {
-			return rrs, z.ns(do), z.additionalProcessing(rrs, do), Success
+			return rrs, z.ns(do), z.additionalProcessing(rrs, do), Success, false
 		}
 
 		goto Redo
@@ -455,7 +458,7 @@ Redo:
 		}
 	}
 
-	return rrs, z.ns(do), z.additionalProcessing(rrs, do), Success
+	return rrs, z.ns(do), z.additionalProcessing(rrs, do), Success, false
 }
 
 // findDelegation returns the first zone cut between the zone apex and qname.
@@ -496,30 +499,30 @@ func delegationFromElem(tr *tree.Tree, elem *tree.Elem, qname string, qtype uint
 	return ns, extra, true
 }
 
-func (z *Zone) doLookup(ctx context.Context, state request.Request, target string, qtype uint16) ([]dns.RR, Result) {
+func (z *Zone) doLookup(ctx context.Context, state request.Request, target string, qtype uint16) ([]dns.RR, Result, bool) {
 	if z.Upstream == nil {
-		return nil, ServerFailure
+		return nil, ServerFailure, false
 	}
 	m, e := z.Upstream.Lookup(ctx, state, target, qtype)
 	if e != nil {
-		return nil, ServerFailure
+		return nil, ServerFailure, false
 	}
 	if m == nil {
-		return nil, Success
+		return nil, Success, false
 	}
 	if m.Rcode == dns.RcodeNameError {
-		return m.Answer, NameError
+		return m.Answer, NameError, m.Truncated
 	}
 	if m.Rcode == dns.RcodeServerFailure {
-		return m.Answer, ServerFailure
+		return m.Answer, ServerFailure, m.Truncated
 	}
 	if m.Rcode == dns.RcodeSuccess && len(m.Answer) == 0 {
-		return m.Answer, NoData
+		return m.Answer, NoData, m.Truncated
 	}
 	// Anything else, including the REFUSED returned for a target outside every
 	// zone served here, keeps NOERROR: the CNAME is the answer and the resolver
 	// chases the target itself. See #7346.
-	return m.Answer, Success
+	return m.Answer, Success, m.Truncated
 }
 
 // additionalProcessing checks the current answer section and retrieves A or AAAA records
