@@ -97,7 +97,7 @@ func (f File) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (i
 		return dns.RcodeServerFailure, nil
 	}
 
-	answer, ns, extra, result := z.Lookup(ctx, state, qname)
+	answer, ns, extra, result, truncated := z.Lookup(ctx, state, qname)
 
 	// Only on NXDOMAIN we will fallthrough.
 	// `z.Lookup` can also return NOERROR for NXDOMAIN see comment see comment "Hacky way to get around empty-non-terminals" inside `Zone.Lookup`.
@@ -110,6 +110,7 @@ func (f File) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (i
 	m.SetReply(r)
 	m.Authoritative = true
 	m.Answer, m.Ns, m.Extra = answer, ns, extra
+	m.Truncated = truncated
 
 	switch result {
 	case Success:

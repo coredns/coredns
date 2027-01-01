@@ -122,10 +122,12 @@ func (h *CloudDNS) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Ms
 	m.SetReply(r)
 	m.Authoritative = true
 	var result file.Result
+	var truncated bool
 
 	for _, hostedZone := range z {
 		h.zMu.RLock()
-		m.Answer, m.Ns, m.Extra, result = hostedZone.z.Lookup(ctx, state, qname)
+		m.Answer, m.Ns, m.Extra, result, truncated = hostedZone.z.Lookup(ctx, state, qname)
+		m.Truncated = m.Truncated || truncated
 		h.zMu.RUnlock()
 
 		// Take the answer if it's non-empty OR if there is another

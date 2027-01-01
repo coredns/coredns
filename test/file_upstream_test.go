@@ -1,6 +1,7 @@
 package test
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/coredns/coredns/plugin/test"
@@ -286,5 +287,52 @@ func TestFileCnameOrigin(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestFileUpstreamTruncatedAlias checks that a truncated upstream answer for an
+// external CNAME target keeps its TC bit, so cache does not store the partial
+// answer and a later TCP query receives the complete target answer (#9040).
+func TestFileUpstreamTruncatedAlias(t *testing.T) {
+	const soa = "@ 3600 IN SOA ns admin 1 7200 3600 1209600 3600\n@ 3600 IN NS ns\nns 3600 IN A 127.0.0.1\n"
+	alias, rm1, err := test.TempFile(".", "$ORIGIN example.org.\n"+soa+"www 3600 IN CNAME big.example.net.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rm1()
+
+	zone := "$ORIGIN example.net.\n" + soa
+	for i := 1; i <= 60; i++ {
+		zone += fmt.Sprintf("big 3600 IN A 127.0.1.%d\n", i)
+	}
+	big, rm2, err := test.TempFile(".", zone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rm2()
+
+	i, udp, tcp, err := CoreDNSServerAndPorts("example.org:0 {\n cache\n file " + alias + "\n}\nexample.net:0 {\n file " + big + "\n}")
+	if err != nil {
+		t.Fatalf("Could not get CoreDNS serving instance: %s", err)
+	}
+	defer i.Stop()
+
+	for _, q := range []struct {
+		net, addr string
+		truncated bool
+	}{{"udp", udp, true}, {"tcp", tcp, false}} {
+		m := new(dns.Msg)
+		m.SetQuestion("www.example.org.", dns.TypeA)
+		c := &dns.Client{Net: q.net}
+		r, _, err := c.Exchange(m, q.addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Truncated != q.truncated {
+			t.Errorf("%s: TC=%v, want %v", q.net, r.Truncated, q.truncated)
+		}
+		if q.net == "tcp" && len(r.Answer)-1 != 60 {
+			t.Errorf("tcp: got %d of 60 addresses", len(r.Answer)-1)
+		}
 	}
 }

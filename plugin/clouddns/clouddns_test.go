@@ -449,7 +449,7 @@ func TestCloudDNSConcurrentLookupNameCache(t *testing.T) {
 						req.SetQuestion(tc.qname, tc.qtype)
 						rec := dnstest.NewRecorder(&test.ResponseWriter{})
 						state := request.Request{W: rec, Req: req}
-						_, _, _, _ = zptr.Lookup(ctx, state, tc.qname)
+						_, _, _, _, _ = zptr.Lookup(ctx, state, tc.qname)
 					}
 				}(w, z)
 			}

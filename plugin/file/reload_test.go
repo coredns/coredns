@@ -41,14 +41,14 @@ func TestZoneReload(t *testing.T) {
 	r := new(dns.Msg)
 	r.SetQuestion("miek.nl", dns.TypeSOA)
 	state := request.Request{W: &test.ResponseWriter{}, Req: r}
-	if _, _, _, res := z.Lookup(ctx, state, "miek.nl."); res != Success {
+	if _, _, _, res, _ := z.Lookup(ctx, state, "miek.nl."); res != Success {
 		t.Fatalf("Failed to lookup, got %d", res)
 	}
 
 	r = new(dns.Msg)
 	r.SetQuestion("miek.nl", dns.TypeNS)
 	state = request.Request{W: &test.ResponseWriter{}, Req: r}
-	if _, _, _, res := z.Lookup(ctx, state, "miek.nl."); res != Success {
+	if _, _, _, res, _ := z.Lookup(ctx, state, "miek.nl."); res != Success {
 		t.Fatalf("Failed to lookup, got %d", res)
 	}
 
@@ -123,7 +123,7 @@ func TestZoneReloadSOAOrigin(t *testing.T) {
 		r := new(dns.Msg)
 		r.SetQuestion("foo.example.org.", dns.TypeA)
 		state := request.Request{W: &test.ResponseWriter{}, Req: r}
-		answer, _, _, result := z.Lookup(context.Background(), state, state.Name())
+		answer, _, _, result, _ := z.Lookup(context.Background(), state, state.Name())
 		if result != Success || len(answer) != 1 || answer[0].String() != "foo.example.org.\t500\tIN\tA\t192.0.2.2" {
 			t.Fatalf("expected updated A record, got result %v, answer %v", result, answer)
 		}
@@ -280,7 +280,7 @@ func TestZoneReloadByMtime(t *testing.T) {
 		r.SetQuestion("miek.nl", dns.TypeNS)
 		state := request.Request{W: &test.ResponseWriter{}, Req: r}
 
-		records, _, _, res := z.Lookup(ctx, state, "miek.nl.")
+		records, _, _, res, _ := z.Lookup(ctx, state, "miek.nl.")
 		if res != Success {
 			t.Fatalf("Failed to lookup initial NS records, got %d", res)
 		}
@@ -297,7 +297,7 @@ func TestZoneReloadByMtime(t *testing.T) {
 
 		// Poll until reload is observed (fixed sleeps race under -race, esp. on Windows).
 		for start := time.Now(); time.Since(start) < 2*time.Second; {
-			records, _, _, res = z.Lookup(ctx, state, "miek.nl.")
+			records, _, _, res, _ = z.Lookup(ctx, state, "miek.nl.")
 			if res != Success {
 				t.Fatalf("Failed to lookup reloaded NS records, got %d", res)
 			}
@@ -364,7 +364,7 @@ func TestZoneReloadByMtime(t *testing.T) {
 		r.SetQuestion("miek.nl", dns.TypeSOA)
 		state := request.Request{W: &test.ResponseWriter{}, Req: r}
 
-		_, _, _, res := z.Lookup(ctx, state, "miek.nl.")
+		_, _, _, res, _ := z.Lookup(ctx, state, "miek.nl.")
 		if res != Success {
 			t.Fatalf("Zone should still serve queries after file deletion, got result %d", res)
 		}
