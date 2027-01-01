@@ -507,3 +507,20 @@ func TestUpdateZoneFromRRSSkipsUnparsableRecord(t *testing.T) {
 		t.Errorf("Expected 1 record for www.example.org., got %d", x)
 	}
 }
+
+func TestNewCaseNormalizesZoneNames(t *testing.T) {
+	keys := map[string][]string{
+		"example.org.": {"proj:zone1"},
+		"Example.ORG":  {"proj:zone2"},
+	}
+	c, err := New(context.Background(), fakeGCPClient{}, keys, nil, time.Minute)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(c.zoneNames) != 1 || c.zoneNames[0] != "example.org." {
+		t.Fatalf("expected single normalized zoneName [example.org.], got %v", c.zoneNames)
+	}
+	if len(c.zones["example.org."]) != 2 {
+		t.Fatalf("expected 2 hosted zones under example.org., got %d", len(c.zones["example.org."]))
+	}
+}

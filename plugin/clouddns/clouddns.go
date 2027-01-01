@@ -62,7 +62,7 @@ func New(_ctx context.Context, c gcpDNS, keys map[string][]string, up *upstream.
 			if err != nil {
 				return nil, err
 			}
-			fqdnDNSName := dns.Fqdn(dnsName)
+			fqdnDNSName := plugin.Name(dnsName).Normalize()
 			if _, ok := zones[fqdnDNSName]; !ok {
 				zoneNames = append(zoneNames, fqdnDNSName)
 			}
