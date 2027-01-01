@@ -677,3 +677,83 @@ func TestDoQFraming(t *testing.T) {
 		t.Errorf("expectDOQFIN(extra byte) error = %v, want protocol error", err)
 	}
 }
+
+func assertUDPConnClosed(t *testing.T, conn net.PacketConn) {
+	t.Helper()
+	t.Cleanup(func() { _ = conn.Close() })
+	if err := conn.SetReadDeadline(time.Now()); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("underlying UDP socket is still open: SetReadDeadline err = %v, want net.ErrClosed", err)
+	}
+}
+
+func TestProxyDoQClosesUDPSocketOnClose(t *testing.T) {
+	server, clientTLS := newDoQTestServer(t, func(_ int64, _ *quic.Conn, stream *quic.Stream, query *dns.Msg) error {
+		return replyToDoQTestQuery(stream, query)
+	})
+	p := NewProxy("TestDoQSocketLeak", server.addr(), transport.QUIC)
+	p.SetTLSConfig(clientTLS)
+	p.SetMaxAge(time.Minute)
+	defer p.Stop()
+
+	if _, _, _, err := p.Connect(context.Background(), doqTestRequest("first.example.", 1), Options{}); err != nil {
+		t.Fatalf("first Connect() failed: %v", err)
+	}
+	p.doq.mu.Lock()
+	firstConn := p.doq.current
+	if firstConn != nil {
+		// Backdate creation past max_age so the next Connect() rotates deterministically.
+		firstConn.created = firstConn.created.Add(-2 * time.Minute)
+	}
+	p.doq.mu.Unlock()
+	if firstConn == nil {
+		t.Fatal("expected active DoQ connection after first Connect()")
+	}
+	firstUDP := firstConn.transport.Conn
+
+	if _, _, _, err := p.Connect(context.Background(), doqTestRequest("second.example.", 2), Options{}); err != nil {
+		t.Fatalf("second Connect() failed: %v", err)
+	}
+	assertUDPConnClosed(t, firstUDP)
+
+	p.doq.mu.Lock()
+	secondConn := p.doq.current
+	p.doq.mu.Unlock()
+	if secondConn == nil {
+		t.Fatal("expected active DoQ connection after rotation")
+	}
+	if secondConn == firstConn {
+		t.Fatal("expected Connect() to rotate to a new DoQ connection")
+	}
+	secondUDP := secondConn.transport.Conn
+
+	p.Stop()
+	assertUDPConnClosed(t, secondUDP)
+}
+
+func TestProxyDoQDialFailureClosesUDPSocket(t *testing.T) {
+	server, clientTLS := newDoQTestServer(t, func(_ int64, _ *quic.Conn, stream *quic.Stream, query *dns.Msg) error {
+		return replyToDoQTestQuery(stream, query)
+	})
+	remote, err := net.ResolveUDPAddr("udp4", server.addr())
+	if err != nil {
+		t.Fatalf("ResolveUDPAddr() failed: %v", err)
+	}
+	packetConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
+	if err != nil {
+		t.Fatalf("net.ListenUDP() failed: %v", err)
+	}
+	t.Cleanup(func() { _ = packetConn.Close() })
+
+	badTLS := cloneDoQTLSConfig(clientTLS)
+	badTLS.ServerName = "wrong.example"
+
+	c, err := dialDoQPacketConn(context.Background(), packetConn, remote, badTLS, doqDefaultIdleTimeout)
+	if err == nil {
+		closeDoQConn(c, 0, "")
+		t.Fatal("dialDoQPacketConn() unexpectedly succeeded with wrong ServerName")
+	}
+	if _, ok := errors.AsType[x509.HostnameError](err); !ok {
+		t.Fatalf("dialDoQPacketConn() error = %v, want x509.HostnameError", err)
+	}
+	assertUDPConnClosed(t, packetConn)
+}

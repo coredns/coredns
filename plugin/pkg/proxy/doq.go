@@ -277,6 +277,10 @@ func dialDoQ(ctx context.Context, addr string, localAddress net.IP, tlsConfig *t
 		return nil, err
 	}
 
+	return dialDoQPacketConn(ctx, packetConn, remote, tlsConfig, idleTimeout)
+}
+
+func dialDoQPacketConn(ctx context.Context, packetConn net.PacketConn, remote net.Addr, tlsConfig *tls.Config, idleTimeout time.Duration) (*doqConn, error) {
 	quicTransport := &quic.Transport{Conn: packetConn}
 	quicConfig := &quic.Config{
 		HandshakeIdleTimeout:  doqDialTimeout,
@@ -290,6 +294,7 @@ func dialDoQ(ctx context.Context, addr string, localAddress net.IP, tlsConfig *t
 	conn, err := quicTransport.Dial(dialCtx, remote, tlsConfig, quicConfig)
 	if err != nil {
 		_ = quicTransport.Close()
+		_ = packetConn.Close()
 		return nil, err
 	}
 
@@ -354,6 +359,9 @@ func closeDoQConn(c *doqConn, code quic.ApplicationErrorCode, reason string) {
 	}
 	if c.transport != nil {
 		_ = c.transport.Close()
+		if c.transport.Conn != nil {
+			_ = c.transport.Conn.Close()
+		}
 	}
 }
 
