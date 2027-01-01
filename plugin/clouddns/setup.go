@@ -16,7 +16,6 @@ import (
 	clog "github.com/coredns/coredns/plugin/pkg/log"
 	"github.com/coredns/coredns/plugin/pkg/upstream"
 
-	"github.com/miekg/dns"
 	gcp "google.golang.org/api/dns/v1"
 	"google.golang.org/api/option"
 )
@@ -52,7 +51,7 @@ func setup(c *caddy.Controller) error {
 			if dnsName == "" || projectName == "" || hostedZone == "" {
 				return plugin.Error("clouddns", c.Errf("invalid zone %q", args[i]))
 			}
-			normDNSName := strings.ToLower(dns.Fqdn(dnsName))
+			normDNSName := plugin.Name(dnsName).Normalize()
 			zoneKey := normDNSName + ":" + projectName + ":" + hostedZone
 			if _, ok := keyPairs[zoneKey]; ok {
 				return plugin.Error("clouddns", c.Errf("conflict zone %q", args[i]))
