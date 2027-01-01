@@ -5,7 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coredns/caddy"
 	"github.com/coredns/coredns/plugin"
+	"github.com/coredns/coredns/plugin/pkg/dnstest"
 	"github.com/coredns/coredns/plugin/test"
 	"github.com/coredns/coredns/request"
 
@@ -110,6 +112,53 @@ func TestRCodeRewriteEmptyResponse(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestRCodeRewriteOncePerMessage(t *testing.T) {
+	// Response rules run in reverse order, so the SERVFAIL rule has already
+	// run by the time the NXDOMAIN rule changes the response to SERVFAIL.
+	const config = `rewrite continue rcode alias.example. NXDOMAIN SERVFAIL
+rewrite stop rcode alias.example. SERVFAIL NOERROR`
+	rules, err := rewriteParse(caddy.NewTestController("dns", config))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	soa := test.SOA("example. 60 IN SOA ns.example. admin.example. 1 3600 600 86400 60")
+	alias := test.CNAME("alias.example. 60 IN CNAME missing.example.")
+	for _, tc := range []struct {
+		name       string
+		answer, ns []dns.RR
+		edns       bool
+	}{
+		{"empty", nil, nil, false},
+		{"authority", nil, []dns.RR{soa}, false},
+		{"authority and OPT", nil, []dns.RR{soa}, true},
+		{"answer and authority", []dns.RR{alias}, []dns.RR{soa}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := new(dns.Msg).SetQuestion("alias.example.", dns.TypeA)
+			if tc.edns {
+				req.SetEdns0(1232, false)
+			}
+			next := plugin.HandlerFunc(func(_ context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+				resp := new(dns.Msg).SetRcode(r, dns.RcodeNameError)
+				resp.Answer, resp.Ns = tc.answer, tc.ns
+				if tc.edns {
+					resp.SetEdns0(1232, false)
+				}
+				return dns.RcodeSuccess, w.WriteMsg(resp)
+			})
+			rw := Rewrite{Next: next, Rules: rules}
+			rec := dnstest.NewRecorder(&test.ResponseWriter{})
+			if _, err := rw.ServeDNS(t.Context(), rec, req); err != nil {
+				t.Fatal(err)
+			}
+			if rec.Rcode != dns.RcodeServerFailure {
+				t.Fatalf("got %s, want SERVFAIL", dns.RcodeToString[rec.Rcode])
+			}
+		})
 	}
 }
 
