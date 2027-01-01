@@ -163,15 +163,31 @@ func (c *Cache) tryPrefetch(ctx context.Context, i *item, server string, req *dn
 	cw := newPrefetchResponseWriter(server, req, do, cd, c)
 	cw.refreshItem = i
 	cw.state = dnssecRefreshState(cw.state, i.do)
+	// Build the detached context before starting the goroutine: the metadata
+	// map of ctx is still written by the foreground request.
+	refreshCtx := refreshContext(ctx)
 	go func() {
-		refreshed := c.doPrefetch(ctx, cw, i, now, stale)
+		refreshed := c.doPrefetch(refreshCtx, cw, i, now, stale)
 		i.endRefresh(nowFunc(), failureRecheck, refreshed)
 	}()
 }
 
+// refreshContext returns the context for a background cache refresh. The
+// refresh outlives the client request that triggered it (a DoH or gRPC request
+// whose context ends with the response, or the cancel plugin), so it must not
+// inherit that cancellation. Upstream plugins bound the refresh themselves
+// (forward has its own timeout), so the client's deadline is dropped as well.
+// Request metadata is copied into a fresh map so the refresh can write its own
+// labels without racing the foreground request.
+func refreshContext(ctx context.Context) context.Context {
+	refreshCtx := metadata.ContextWithMetadata(context.WithoutCancel(ctx))
+	for label, valueFunc := range metadata.ValueFuncs(ctx) {
+		metadata.SetValueFunc(refreshCtx, label, valueFunc)
+	}
+	return refreshCtx
+}
+
 func (c *Cache) doPrefetch(ctx context.Context, cw *ResponseWriter, i *item, now time.Time, stale bool) bool {
-	// Use a fresh metadata map to avoid concurrent writes to the original request's metadata.
-	ctx = metadata.ContextWithMetadata(ctx)
 	cachePrefetches.WithLabelValues(cw.server, c.zonesMetricLabel, c.viewMetricLabel).Inc()
 	refreshed := true
 	if stale {
@@ -210,10 +226,7 @@ func (c *Cache) verifyWithTimeout(ctx context.Context, state request.Request, w 
 		err  error
 	}
 	done := make(chan result, 1)
-	refreshCtx := metadata.ContextWithMetadata(ctx)
-	for label, valueFunc := range metadata.ValueFuncs(ctx) {
-		metadata.SetValueFunc(refreshCtx, label, valueFunc)
-	}
+	refreshCtx := refreshContext(ctx)
 	go func() {
 		rc, re := c.doRefresh(refreshCtx, state, cw)
 		i.endRefresh(now(), failureRecheck, cw.refreshed)
