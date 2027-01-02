@@ -67,11 +67,10 @@ func Reverse(nets []string) []string {
 			sizeDigit = 4
 		}
 		// Get the first lower octet boundary to see what encompassing zone we should be authoritative for.
-		mod := (bits - ones) % sizeDigit
-		nearest := (bits - ones) + mod
+		labels := (bits - ones + sizeDigit - 1) / sizeDigit
 		offset := 0
 		var end bool
-		for range nearest / sizeDigit {
+		for range labels {
 			offset, end = dns.NextLabel(r, offset)
 			if end {
 				break

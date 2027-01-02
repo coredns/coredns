@@ -45,3 +45,33 @@ func TestReverse(t *testing.T) {
 		}
 	}
 }
+
+func TestReverseNonAligned(t *testing.T) {
+	cases := []struct {
+		cidr string
+		want string
+	}{
+		{"10.0.0.0/32", "0.0.0.10.in-addr.arpa."},
+		{"10.0.0.0/31", "0.0.10.in-addr.arpa."},
+		{"10.0.0.0/29", "0.0.10.in-addr.arpa."},
+		{"10.0.0.0/25", "0.0.10.in-addr.arpa."},
+		{"10.0.0.0/24", "0.0.10.in-addr.arpa."},
+		{"10.0.0.0/23", "0.10.in-addr.arpa."},
+		{"10.0.0.0/17", "0.10.in-addr.arpa."},
+		{"10.0.0.0/15", "10.in-addr.arpa."},
+		{"10.0.0.0/7", "in-addr.arpa."},
+		{"0.0.0.0/0", "in-addr.arpa."},
+		{"2001:db8::/128", "0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa."},
+		{"2001:db8::/127", "0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa."},
+		{"2001:db8::/32", "8.b.d.0.1.0.0.2.ip6.arpa."},
+		{"2001:db8::/31", "b.d.0.1.0.0.2.ip6.arpa."},
+		{"::/0", "ip6.arpa."},
+	}
+
+	for _, tc := range cases {
+		got := Reverse([]string{tc.cidr})
+		if len(got) != 1 || got[0] != tc.want {
+			t.Errorf("Reverse(%q) = %v, want [%q]", tc.cidr, got, tc.want)
+		}
+	}
+}
