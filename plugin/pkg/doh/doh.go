@@ -79,9 +79,24 @@ func NewRequestWithContext(ctx context.Context, method, url, host string, m *dns
 	}
 }
 
+// maxErrorBodySize limits how much of a non-2xx HTTP response body is kept
+// for the returned error message.
+const maxErrorBodySize = 512
+
 // ResponseToMsg converts a http.Response to a dns message.
+//
+// Per RFC 8484, only an HTTP 2xx status code carries a DNS response, so any
+// other status is reported as an error and the body is not parsed as DNS.
 func ResponseToMsg(resp *http.Response) (*dns.Msg, error) {
 	defer resp.Body.Close()
+
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodySize))
+		if msg := strings.TrimSpace(string(body)); msg != "" {
+			return nil, fmt.Errorf("unexpected HTTP status %s: %s", resp.Status, msg)
+		}
+		return nil, fmt.Errorf("unexpected HTTP status %s", resp.Status)
+	}
 
 	return toMsg(resp.Body)
 }
