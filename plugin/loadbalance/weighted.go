@@ -162,8 +162,10 @@ func (w *weightedRR) setTopRecord(address []dns.RR) {
 	}
 
 	if itop != 0 {
-		// swap the selected top entry with the actual one
-		address[0], address[itop] = address[itop], address[0]
+		// limit_answers keeps a prefix, so preserve the order of the other addresses.
+		top := address[itop]
+		copy(address[1:itop+1], address[:itop])
+		address[0] = top
 	}
 }
 
