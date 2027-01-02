@@ -311,6 +311,12 @@ func (d *DNS64) Synthesize(origReq, origResponse, resp *dns.Msg) *dns.Msg {
 	ret.SetReply(origReq)
 	ret.Rcode = resp.Rcode
 
+	// SetReply only copies the flags of the request. Carry over the AA and RA
+	// flags of the A response the answer is built from, otherwise a synthesized
+	// answer claims that recursion is not available.
+	ret.Authoritative = resp.Authoritative
+	ret.RecursionAvailable = resp.RecursionAvailable
+
 	// persist truncated state of AAAA response
 	ret.Truncated = resp.Truncated
 

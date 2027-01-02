@@ -620,3 +620,62 @@ func TestDNS64FallbackError(t *testing.T) {
 		})
 	}
 }
+
+// A synthesized answer is built from the A response, so it must carry the AA
+// and RA flags of that response, like an AAAA answer that is passed through.
+func TestDNS64PreservesHeaderFlags(t *testing.T) {
+	_, prefix, _ := net.ParseCIDR("64:ff9b::/96")
+	soa := test.SOA("example.com. 60 IN SOA ns.example.com. hostmaster.example.com. 1 1 1 1 1")
+
+	for _, tc := range []struct {
+		name   string
+		aa, ra bool
+		answer []dns.RR // answer section of the A response
+	}{
+		{name: "recursive answer", ra: true, answer: []dns.RR{test.A("example.com. 60 IN A 192.0.2.42")}},
+		{name: "recursive nodata", ra: true},
+		{name: "authoritative answer", aa: true, answer: []dns.RR{test.A("example.com. 60 IN A 192.0.2.42")}},
+		{name: "authoritative nodata", aa: true},
+		{name: "no flags"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := new(dns.Msg)
+			req.SetQuestion("example.com.", dns.TypeAAAA)
+
+			// NODATA for the AAAA query, which triggers the synthesis.
+			initial := new(dns.Msg)
+			initial.SetReply(req)
+			initial.Authoritative, initial.RecursionAvailable = tc.aa, tc.ra
+			initial.Ns = []dns.RR{soa}
+
+			aResp := new(dns.Msg)
+			aResp.SetReply(req)
+			aResp.Id++
+			aResp.Question[0].Qtype = dns.TypeA
+			aResp.Authoritative, aResp.RecursionAvailable = tc.aa, tc.ra
+			aResp.Answer = tc.answer
+			if len(tc.answer) == 0 {
+				aResp.Ns = []dns.RR{soa}
+			}
+
+			d := DNS64{
+				Next:     &fakeHandler{t, initial},
+				Prefix:   prefix,
+				Upstream: &fakeUpstream{t, req.Question[0].Name, aResp},
+			}
+			rec := dnstest.NewRecorder(&test.ResponseWriter{RemoteIP: "::1"})
+			if _, err := d.ServeDNS(t.Context(), rec, req); err != nil {
+				t.Fatal(err)
+			}
+			if len(rec.Msg.Answer) != len(tc.answer) {
+				t.Fatalf("expected %d answer records, got: %s", len(tc.answer), rec.Msg)
+			}
+			if rec.Msg.RecursionAvailable != tc.ra {
+				t.Errorf("RA flag = %t, want %t", rec.Msg.RecursionAvailable, tc.ra)
+			}
+			if rec.Msg.Authoritative != tc.aa {
+				t.Errorf("AA flag = %t, want %t", rec.Msg.Authoritative, tc.aa)
+			}
+		})
+	}
+}
