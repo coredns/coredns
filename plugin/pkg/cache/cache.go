@@ -6,6 +6,7 @@ package cache
 import (
 	"hash/fnv"
 	"sync"
+	"sync/atomic"
 )
 
 // Hash returns the FNV hash of what.
@@ -18,12 +19,14 @@ func Hash(what []byte) uint64 {
 // Cache is cache.
 type Cache[T any] struct {
 	shards [shardSize]*shard[T]
+	total  *atomic.Int64 // number of elements in all shards
 }
 
 // shard is a cache with random eviction.
 type shard[T any] struct {
 	items map[uint64]T
 	size  int
+	total *atomic.Int64 // number of elements in all shards of the cache
 
 	sync.RWMutex
 }
@@ -32,11 +35,11 @@ type shard[T any] struct {
 func New[T any](size int) *Cache[T] {
 	ssize := max(size/shardSize, 4)
 
-	c := &Cache[T]{}
+	c := &Cache[T]{total: new(atomic.Int64)}
 
 	// Initialize all the shards
 	for i := range shardSize {
-		c.shards[i] = newShard[T](ssize)
+		c.shards[i] = newShard[T](ssize, c.total)
 	}
 	return c
 }
@@ -62,11 +65,7 @@ func (c *Cache[T]) Remove(key uint64) {
 
 // Len returns the number of elements in the cache.
 func (c *Cache[T]) Len() int {
-	l := 0
-	for _, s := range &c.shards {
-		l += s.Len()
-	}
-	return l
+	return int(c.total.Load())
 }
 
 // Walk walks each shard in the cache.
@@ -76,15 +75,26 @@ func (c *Cache[T]) Walk(f func(map[uint64]T, uint64) bool) {
 	}
 }
 
-// newShard returns a new shard with size.
-func newShard[T any](size int) *shard[T] { return &shard[T]{items: make(map[uint64]T), size: size} }
+// newShard returns a new shard with size. Changes in its length are added to total.
+func newShard[T any](size int, total *atomic.Int64) *shard[T] {
+	return &shard[T]{items: make(map[uint64]T), size: size, total: total}
+}
+
+// unlock adds the change in length since before to the total and releases the write lock.
+func (s *shard[T]) unlock(before int) {
+	if diff := len(s.items) - before; diff != 0 {
+		s.total.Add(int64(diff))
+	}
+	s.Unlock()
+}
 
 // Add adds element indexed by key into the cache. Any existing element is overwritten
 // Returns true if an existing element was evicted to make room for this element.
 func (s *shard[T]) Add(key uint64, el T) bool {
 	eviction := false
 	s.Lock()
-	if len(s.items) >= s.size {
+	before := len(s.items)
+	if before >= s.size {
 		if _, ok := s.items[key]; !ok {
 			for k := range s.items {
 				delete(s.items, k)
@@ -94,25 +104,27 @@ func (s *shard[T]) Add(key uint64, el T) bool {
 		}
 	}
 	s.items[key] = el
-	s.Unlock()
+	s.unlock(before)
 	return eviction
 }
 
 // Remove removes the element indexed by key from the cache.
 func (s *shard[T]) Remove(key uint64) {
 	s.Lock()
+	before := len(s.items)
 	delete(s.items, key)
-	s.Unlock()
+	s.unlock(before)
 }
 
 // Evict removes a random element from the cache.
 func (s *shard[T]) Evict() {
 	s.Lock()
+	before := len(s.items)
 	for k := range s.items {
 		delete(s.items, k)
 		break
 	}
-	s.Unlock()
+	s.unlock(before)
 }
 
 // Get looks up the element indexed under key.
@@ -143,8 +155,9 @@ func (s *shard[T]) Walk(f func(map[uint64]T, uint64) bool) {
 	s.RUnlock()
 	for _, k := range items {
 		s.Lock()
+		before := len(s.items)
 		ok := f(s.items, k)
-		s.Unlock()
+		s.unlock(before)
 		if !ok {
 			return
 		}
