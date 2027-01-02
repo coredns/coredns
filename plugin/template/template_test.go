@@ -8,6 +8,7 @@ import (
 	gotmpl "text/template"
 
 	"github.com/coredns/caddy"
+	"github.com/coredns/coredns/plugin"
 	"github.com/coredns/coredns/plugin/metadata"
 	"github.com/coredns/coredns/plugin/pkg/dnstest"
 	"github.com/coredns/coredns/plugin/pkg/fall"
@@ -586,8 +587,11 @@ func TestMultiSection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TestMultiSection expected no error resolving some.test. A, got: %v", err)
 	}
-	if code != dns.RcodeRefused {
-		t.Fatalf("TestMultiSection expected response code REFUSED got: %v", code)
+	if code != dns.RcodeSuccess {
+		t.Fatalf("TestMultiSection expected ClientWrite success rcode got: %v", code)
+	}
+	if rec.Rcode != dns.RcodeRefused {
+		t.Fatalf("TestMultiSection expected written response code REFUSED got: %v", rec.Rcode)
 	}
 
 	// Asking for test. IN TXT -> fallthrough
@@ -673,6 +677,64 @@ func TestMultiSection(t *testing.T) {
 	}
 	if code != dns.RcodeServerFailure {
 		t.Fatalf("TestMultiSection expected SERVFAIL resolving something.example. IN MX, got %v, %v", code, dns.RcodeToString[code])
+	}
+}
+
+type countingResponseWriter struct {
+	test.ResponseWriter
+	writes []*dns.Msg
+}
+
+func (w *countingResponseWriter) WriteMsg(m *dns.Msg) error {
+	w.writes = append(w.writes, m.Copy())
+	return w.ResponseWriter.WriteMsg(m)
+}
+
+func TestServeDNSNonClientWriteRcodes(t *testing.T) {
+	ctx := context.TODO()
+
+	for _, tc := range []struct {
+		name      string
+		rcodeName string
+		wantRcode int
+	}{
+		{name: "REFUSED", rcodeName: "REFUSED", wantRcode: dns.RcodeRefused},
+		{name: "FORMERR", rcodeName: "FORMERR", wantRcode: dns.RcodeFormatError},
+		{name: "NOTIMP", rcodeName: "NOTIMP", wantRcode: dns.RcodeNotImplemented},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := fmt.Sprintf(`template IN A example. {
+				rcode %s
+				ederror 15 "Blocked"
+			}`, tc.rcodeName)
+			c := caddy.NewTestController("dns", cfg)
+			handler, err := templateParse(c)
+			if err != nil {
+				t.Fatalf("could not parse config: %v", err)
+			}
+
+			w := &countingResponseWriter{}
+			req := new(dns.Msg)
+			req.SetQuestion("a.example.", dns.TypeA)
+
+			code, err := handler.ServeDNS(ctx, w, req)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !plugin.ClientWrite(code) {
+				t.Fatalf("ServeDNS wrote a response but returned non-ClientWrite rcode %v (%s)", code, dns.RcodeToString[code])
+			}
+			if len(w.writes) != 1 {
+				t.Fatalf("expected 1 WriteMsg call, got %d", len(w.writes))
+			}
+			if w.writes[0].Rcode != tc.wantRcode {
+				t.Fatalf("expected written Rcode %v, got %v", tc.wantRcode, w.writes[0].Rcode)
+			}
+			opt := w.writes[0].IsEdns0()
+			if opt == nil || len(opt.Option) != 1 {
+				t.Fatalf("expected EDE option on response, got %v", opt)
+			}
+		})
 	}
 }
 
