@@ -106,3 +106,44 @@ func TestConnectHTTPSReportsTCP(t *testing.T) {
 		t.Errorf("HTTPS upstream with a UDP downstream client: expected reported proto %q, got %q", "tcp", proto)
 	}
 }
+
+func TestDoHNon2xxStatus(t *testing.T) {
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		msg, err := doh.RequestToMsg(r)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+
+		ret := new(dns.Msg)
+		reply := ret.SetReply(msg)
+		reply.Answer = append(reply.Answer, test.A("example.org. IN A 127.0.0.1"))
+
+		buf, err := reply.Pack()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+
+		w.Header().Set("Content-Type", doh.MimeType)
+		w.WriteHeader(http.StatusInternalServerError)
+		w.Write(buf)
+	}))
+	defer s.Close()
+
+	p := NewProxy("TestDoHNon2xxStatus", s.URL, transport.HTTPS)
+	p.SetHTTPClient(s.Client())
+	p.GetHealthchecker().SetTLSConfig(s.Client().Transport.(*http.Transport).TLSClientConfig.Clone())
+
+	m := new(dns.Msg)
+	m.SetQuestion("example.org.", dns.TypeA)
+	req := request.Request{W: &test.ResponseWriter{}, Req: m}
+
+	if resp, _, _, err := p.Connect(context.Background(), req, Options{}); err == nil {
+		t.Fatalf("Connect accepted HTTP 500 response: %v", resp)
+	}
+
+	if err := p.GetHealthchecker().Check(p); err == nil {
+		t.Fatalf("health check reported HTTP 500 response as healthy")
+	}
+}
