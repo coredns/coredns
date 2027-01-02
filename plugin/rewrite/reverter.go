@@ -110,13 +110,7 @@ func (r *ResponseReverter) WriteMsg(res1 *dns.Msg) error {
 		for _, rr := range res.Extra {
 			r.rewriteResourceRecord(res, rr)
 		}
-		// Message-level response rules (e.g. rcode) rewrite header fields that
-		// are independent of any resource record. The per-record loops above
-		// never run them when the response carries no records (e.g. a bare
-		// SERVFAIL from a downstream plugin), so apply them once here.
-		if len(res.Ns) == 0 && len(res.Answer) == 0 && len(res.Extra) == 0 {
-			r.rewriteMsg(res)
-		}
+		r.rewriteMsg(res)
 	}
 	return r.writeWithRevertedRequestExtra(res)
 }
@@ -163,13 +157,16 @@ func copyRRs(rrs []dns.RR) []dns.RR {
 func (r *ResponseReverter) rewriteResourceRecord(res *dns.Msg, rr dns.RR) {
 	// The reverting rules need to be done in reversed order.
 	for _, v := range slices.Backward(r.ResponseRules) {
+		if _, ok := v.(msgResponseRule); ok {
+			continue
+		}
 		v.RewriteResponse(res, rr)
 	}
 }
 
 // rewriteMsg applies the message-level response rules once, in reversed order.
-// It is used for responses that carry no resource records, where the per-record
-// loops in WriteMsg would otherwise never apply them.
+// Replaying the rules for each record could feed a rewritten RCODE back
+// into a rule that has already run.
 func (r *ResponseReverter) rewriteMsg(res *dns.Msg) {
 	// The reverting rules need to be done in reversed order.
 	for _, v := range slices.Backward(r.ResponseRules) {
