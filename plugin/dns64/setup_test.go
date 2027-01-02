@@ -84,6 +84,20 @@ func TestSetupDns64(t *testing.T) {
 			false,
 		},
 		{
+			`dns64 64:ff9b:0:0:100::/96`,
+			true,
+			"64:ff9b::/96",
+			false,
+		},
+		{
+			`dns64 {
+				prefix 64:ff9b:0:0:100::/96
+			}`,
+			true,
+			"64:ff9b::/96",
+			false,
+		},
+		{
 			`dns64 {
 				prefix 64:ff9b::/104
 			}`,
