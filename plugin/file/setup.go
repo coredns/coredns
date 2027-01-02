@@ -97,11 +97,14 @@ func fileParseWithParser(c *caddy.Controller, parse func(io.Reader, string, stri
 		}
 
 		reader, err := os.Open(filepath.Clean(fileName))
-		if err != nil {
+		// openErr remembers that a file failed to open; opened is about this
+		// file only, so zones from other files are still loaded.
+		opened := err == nil
+		if !opened {
 			openErr = err
 		}
 		var openedFileInfo os.FileInfo
-		if err == nil {
+		if opened {
 			// Capture the version represented by the opened reader, before
 			// parsing can race with a replacement at the same pathname.
 			openedFileInfo, _ = reader.Stat()
@@ -112,7 +115,7 @@ func fileParseWithParser(c *caddy.Controller, parse func(io.Reader, string, stri
 
 			for i := range origins {
 				z[origins[i]] = NewZone(origins[i], fileName)
-				if openErr == nil {
+				if opened {
 					reader.Seek(0, 0)
 					zone, err := parse(reader, origins[i], fileName, -1)
 					if err != nil {
@@ -161,7 +164,7 @@ func fileParseWithParser(c *caddy.Controller, parse func(io.Reader, string, stri
 			z[origins[i]].ReloadInterval = reload
 			z[origins[i]].Upstream = upstream.New()
 			z[origins[i]].ReloadByMtime = reload_by_mtime
-			if reload_by_mtime && openErr == nil && openedFileInfo != nil {
+			if reload_by_mtime && opened && openedFileInfo != nil {
 				z[origins[i]].file_mtime = openedFileInfo.ModTime()
 			}
 		}
