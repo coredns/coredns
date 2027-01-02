@@ -69,7 +69,9 @@ func (p *Proxy) SetTLSConfig(cfg *tls.Config) {
 		p.health.SetTLSConfig(cfg)
 	}
 	if p.transport.httpClient != nil {
-		p.transport.httpClient.Transport.(*http.Transport).TLSClientConfig = cfg
+		// net/http mutates TLSClientConfig.NextProtos on first use, so the
+		// HTTP transport must not share the caller's *tls.Config.
+		p.transport.httpClient.Transport.(*http.Transport).TLSClientConfig = cfg.Clone()
 	}
 }
 

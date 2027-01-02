@@ -329,7 +329,9 @@ func (h *dohHc) send(addr, host string) error {
 }
 
 func (h *dohHc) SetTLSConfig(cfg *tls.Config) {
-	h.client.Transport.(*http.Transport).TLSClientConfig = cfg
+	// net/http mutates TLSClientConfig.NextProtos on first use, so the
+	// health check transport must not share the caller's *tls.Config.
+	h.client.Transport.(*http.Transport).TLSClientConfig = cfg.Clone()
 }
 
 func (h *dohHc) GetTLSConfig() *tls.Config {
