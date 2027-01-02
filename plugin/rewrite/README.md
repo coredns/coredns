@@ -542,6 +542,8 @@ An omitted type is defaulted to `exact`.
 rewrite [continue|stop] cname [exact|prefix|suffix|substring|regex] FROM TO
 ```
 
+`FROM` matches the `CNAME` target without regard to case, and the rewritten target is in lower case.
+
 Consider the following `CNAME` rewrite rule with regex type.
 ```
 rewrite cname regex (.*).cdn.example.net. {1}.other.cdn.com.
