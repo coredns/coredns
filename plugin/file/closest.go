@@ -6,7 +6,8 @@ import (
 	"github.com/miekg/dns"
 )
 
-// ClosestEncloser returns the closest encloser for qname.
+// ClosestEncloser returns the closest encloser for qname. If that is an empty non-terminal, the
+// returned element has no RRs.
 func (z *Zone) ClosestEncloser(qname string) (*tree.Elem, bool) {
 	_, zoneTree := z.snapshot()
 	if zoneTree == nil {
@@ -18,6 +19,9 @@ func (z *Zone) ClosestEncloser(qname string) (*tree.Elem, bool) {
 		elem, _ := zoneTree.Search(qname)
 		if elem != nil {
 			return elem, true
+		}
+		if hasDescendant(zoneTree, qname) {
+			return tree.NewEmptyElem(qname), true
 		}
 		qname = qname[offset:]
 
