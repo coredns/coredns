@@ -120,6 +120,7 @@ func (rule *edns0NsidRule) Rewrite(_ctx context.Context, state request.Request) 
 				e.Nsid = "" // make sure it is empty for request
 				return resp, RewriteDone
 			}
+			return nil, RewriteIgnored
 		}
 	}
 
@@ -160,6 +161,7 @@ func (rule *edns0LocalRule) Rewrite(_ctx context.Context, state request.Request)
 					e.Data = rule.data
 					return resp, RewriteDone
 				}
+				return nil, RewriteIgnored
 			}
 		}
 	}

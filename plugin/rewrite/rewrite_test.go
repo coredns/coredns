@@ -414,6 +414,66 @@ func TestRewriteEDNS0Local(t *testing.T) {
 	}
 }
 
+func TestRewriteEDNS0AppendExisting(t *testing.T) {
+	ctx := context.TODO()
+
+	t.Run("local append keeps existing matching option without duplicating", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"local", "append", "0xffee", "newval"},
+			{"local", "append", "0xffee", "newval", "revert"},
+		} {
+			r, err := newEdns0Rule("stop", args...)
+			if err != nil {
+				t.Fatalf("newEdns0Rule(%v): %v", args, err)
+			}
+			m := new(dns.Msg)
+			m.SetQuestion("example.com.", dns.TypeA)
+			m.SetEdns0(4096, false)
+			m.IsEdns0().Option = append(m.IsEdns0().Option, &dns.EDNS0_LOCAL{Code: 0xffee, Data: []byte("orig")})
+
+			respRules, res := r.Rewrite(ctx, request.Request{Req: m, W: &test.ResponseWriter{}})
+			if res != RewriteIgnored {
+				t.Fatalf("args %v: expected RewriteIgnored, got %v", args, res)
+			}
+			if len(respRules) != 0 {
+				t.Fatalf("args %v: expected no response rules, got %d", args, len(respRules))
+			}
+			want := []dns.EDNS0{&dns.EDNS0_LOCAL{Code: 0xffee, Data: []byte("orig")}}
+			if !optsEqual(m.IsEdns0().Option, want) {
+				t.Fatalf("args %v: expected %v, got %v", args, want, m.IsEdns0().Option)
+			}
+		}
+	})
+
+	t.Run("nsid append keeps existing NSID option without duplicating", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"nsid", "append"},
+			{"nsid", "append", "revert"},
+		} {
+			r, err := newEdns0Rule("stop", args...)
+			if err != nil {
+				t.Fatalf("newEdns0Rule(%v): %v", args, err)
+			}
+			m := new(dns.Msg)
+			m.SetQuestion("example.com.", dns.TypeA)
+			m.SetEdns0(4096, false)
+			m.IsEdns0().Option = append(m.IsEdns0().Option, &dns.EDNS0_NSID{Code: dns.EDNS0NSID, Nsid: ""})
+
+			respRules, res := r.Rewrite(ctx, request.Request{Req: m, W: &test.ResponseWriter{}})
+			if res != RewriteIgnored {
+				t.Fatalf("args %v: expected RewriteIgnored, got %v", args, res)
+			}
+			if len(respRules) != 0 {
+				t.Fatalf("args %v: expected no response rules, got %d", args, len(respRules))
+			}
+			want := []dns.EDNS0{&dns.EDNS0_NSID{Code: dns.EDNS0NSID, Nsid: ""}}
+			if !optsEqual(m.IsEdns0().Option, want) {
+				t.Fatalf("args %v: expected %v, got %v", args, want, m.IsEdns0().Option)
+			}
+		}
+	})
+}
+
 func TestEdns0MultiRule(t *testing.T) {
 	tests := []struct {
 		rules        [][]string
