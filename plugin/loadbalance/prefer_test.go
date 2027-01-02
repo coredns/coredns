@@ -2,6 +2,7 @@ package loadbalance
 
 import (
 	"net"
+	"slices"
 	"testing"
 
 	"github.com/coredns/coredns/plugin/test"
@@ -92,5 +93,46 @@ func TestExtractIP(t *testing.T) {
 	ip = extractIP(cname)
 	if ip != nil {
 		t.Errorf("Expected nil for CNAME, got %v", ip)
+	}
+}
+
+func TestPreferOverlappingSubnets(t *testing.T) {
+	_, narrow, _ := net.ParseCIDR("10.1.0.0/16")
+	_, broad, _ := net.ParseCIDR("10.0.0.0/8")
+	a := test.A("example.org. 60 IN A 10.2.0.1")
+	b := test.A("example.org. 60 IN A 10.1.0.2")
+	c := test.A("example.org. 60 IN A 10.1.0.3")
+	v6 := test.AAAA("example.org. 60 IN AAAA 2001:db8::1")
+	other := test.A("example.org. 60 IN A 192.0.2.1")
+	mx := test.MX("example.org. 60 IN MX 10 mail.example.org.")
+	in := []dns.RR{v6, a, b, mx, other, c}
+	before := slices.Clone(in)
+
+	got := reorderRecords(in, []*net.IPNet{narrow, broad})
+	want := []dns.RR{b, c, a, v6, other, mx}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	if !slices.Equal(in, before) {
+		t.Errorf("reordered the backend's records: %v", in)
+	}
+}
+
+func BenchmarkPreferSubnets(b *testing.B) {
+	_, narrow, _ := net.ParseCIDR("10.1.0.0/16")
+	_, broad, _ := net.ParseCIDR("10.0.0.0/8")
+	subnets := []*net.IPNet{narrow, broad}
+	records := []dns.RR{
+		test.A("example.org. 60 IN A 10.2.0.1"),
+		test.A("example.org. 60 IN A 10.1.0.2"),
+		test.A("example.org. 60 IN A 192.0.2.1"),
+	}
+	for name, in := range map[string][]dns.RR{"three": records, "thirty": slices.Repeat(records, 10)} {
+		b.Run(name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				_ = reorderRecords(in, subnets)
+			}
+		})
 	}
 }
