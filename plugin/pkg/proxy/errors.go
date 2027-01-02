@@ -22,6 +22,8 @@ type Options struct {
 	ForceTCP bool
 	// PreferUDP use UDP protocol for upstream DNS request.
 	PreferUDP bool
+	// DNS0x20 randomize the case of the query name for upstream DNS requests over UDP.
+	DNS0x20 bool
 	// HCRecursionDesired sets recursion desired flag for Proxy healthcheck requests
 	HCRecursionDesired bool
 	// HCDomain sets domain for Proxy healthcheck requests
