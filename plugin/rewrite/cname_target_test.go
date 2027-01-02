@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -229,6 +230,138 @@ func doTestCNameTargetTests(t *testing.T, rules []Rule) {
 			t.Errorf("Test %d: FAIL %s (%d) Actual and expected truncated flag do not match, actual: %v, expected: %v",
 				i, tc.from, tc.fromType, resp.Truncated, tc.expectedTruncated)
 		}
+	}
+}
+
+// msgUpstream answers every lookup with the same message.
+type msgUpstream struct {
+	msg   *dns.Msg
+	calls int
+}
+
+func (u *msgUpstream) Lookup(_ context.Context, _ request.Request, _ string, _ uint16) (*dns.Msg, error) {
+	u.calls++
+	return u.msg, nil
+}
+
+func TestCNAMETargetRewriteRcode(t *testing.T) {
+	oldA := []dns.RR{test.A("old.example.org. 5 IN A 192.0.2.1")}
+	newA := []dns.RR{test.A("new.example.net. 5 IN A 192.0.2.2")}
+	oldSOA := []dns.RR{test.SOA("example.org. 5 IN SOA ns.example.org. admin.example.org. 1 7200 1800 86400 5")}
+	newSOA := []dns.RR{test.SOA("example.net. 5 IN SOA ns.example.net. admin.example.net. 1 7200 1800 86400 5")}
+
+	tests := []struct {
+		name     string
+		qtype    uint16
+		old      dns.Msg // what follows the CNAME to the old target
+		new      dns.Msg // the lookup of the new target
+		expected int
+		ns       []dns.RR
+	}{
+		{
+			"NXDOMAIN to NOERROR", dns.TypeA,
+			dns.Msg{MsgHdr: dns.MsgHdr{Rcode: dns.RcodeNameError}, Ns: oldSOA},
+			dns.Msg{Answer: newA},
+			dns.RcodeSuccess, nil,
+		},
+		{
+			"NOERROR to NXDOMAIN", dns.TypeA,
+			dns.Msg{Answer: oldA},
+			dns.Msg{MsgHdr: dns.MsgHdr{Rcode: dns.RcodeNameError}, Ns: newSOA},
+			dns.RcodeNameError, newSOA,
+		},
+		{
+			"NOERROR to NODATA", dns.TypeA,
+			dns.Msg{Answer: oldA},
+			dns.Msg{Ns: newSOA},
+			dns.RcodeSuccess, newSOA,
+		},
+		{
+			"NOERROR to SERVFAIL", dns.TypeA,
+			dns.Msg{Answer: oldA},
+			dns.Msg{MsgHdr: dns.MsgHdr{Rcode: dns.RcodeServerFailure}},
+			dns.RcodeServerFailure, nil,
+		},
+		{
+			"NXDOMAIN to REFUSED", dns.TypeA,
+			dns.Msg{MsgHdr: dns.MsgHdr{Rcode: dns.RcodeNameError}, Ns: oldSOA},
+			dns.Msg{MsgHdr: dns.MsgHdr{Rcode: dns.RcodeRefused}},
+			dns.RcodeSuccess, nil,
+		},
+		{
+			"CNAME query, new target NXDOMAIN", dns.TypeCNAME,
+			dns.Msg{},
+			dns.Msg{MsgHdr: dns.MsgHdr{Rcode: dns.RcodeNameError}, Ns: newSOA},
+			dns.RcodeSuccess, nil,
+		},
+		{
+			"CNAME query, new target SERVFAIL", dns.TypeCNAME,
+			dns.Msg{},
+			dns.Msg{MsgHdr: dns.MsgHdr{Rcode: dns.RcodeServerFailure}},
+			dns.RcodeSuccess, nil,
+		},
+		{
+			"signed CNAME query, new target is another alias", dns.TypeCNAME,
+			dns.Msg{
+				Answer: []dns.RR{test.RRSIG("app.example.org. 5 IN RRSIG CNAME 8 3 5 20300101000000 20260101000000 1 example.org. AAAA")},
+				Ns:     oldSOA,
+			},
+			dns.Msg{
+				MsgHdr: dns.MsgHdr{Truncated: true},
+				Answer: []dns.RR{test.CNAME("new.example.net. 5 IN CNAME next.example.net.")},
+			},
+			dns.RcodeSuccess, oldSOA,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rule, err := newCNAMERule(Stop, ExactMatch, "old.example.org", "new.example.net")
+			if err != nil {
+				t.Fatal(err)
+			}
+			upstream := &msgUpstream{msg: &tc.new}
+			rule.(*cnameTargetRule).Upstream = upstream
+
+			rw := Rewrite{
+				Next: plugin.HandlerFunc(func(_ context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+					m := new(dns.Msg)
+					m.SetRcode(r, tc.old.Rcode)
+					m.Answer = append([]dns.RR{test.CNAME("app.example.org. 5 IN CNAME old.example.org.")}, tc.old.Answer...)
+					m.Ns = tc.old.Ns
+					w.WriteMsg(m)
+					return dns.RcodeSuccess, nil
+				}),
+				Rules: []Rule{rule},
+			}
+
+			req := new(dns.Msg)
+			req.SetQuestion("app.example.org.", tc.qtype)
+			rec := dnstest.NewRecorder(&test.ResponseWriter{})
+			if _, err := rw.ServeDNS(context.Background(), rec, req); err != nil {
+				t.Fatal(err)
+			}
+
+			if rec.Msg.Rcode != tc.expected {
+				t.Errorf("Expected rcode %s, got %s", dns.RcodeToString[tc.expected], dns.RcodeToString[rec.Msg.Rcode])
+			}
+			answer := []dns.RR{test.CNAME("app.example.org. 5 IN CNAME new.example.net.")}
+			if tc.qtype == dns.TypeCNAME {
+				if upstream.calls != 0 {
+					t.Errorf("direct CNAME query made %d target lookups, want 0", upstream.calls)
+				}
+				if rec.Msg.Truncated != tc.old.Truncated {
+					t.Errorf("direct CNAME query changed TC to %v", rec.Msg.Truncated)
+				}
+			} else {
+				answer = append(answer, tc.new.Answer...)
+			}
+			if !reflect.DeepEqual(rec.Msg.Answer, answer) {
+				t.Errorf("Expected answer %v, got %v", answer, rec.Msg.Answer)
+			}
+			if !slices.EqualFunc(rec.Msg.Ns, tc.ns, dns.IsDuplicate) {
+				t.Errorf("Expected authority %v, got %v", tc.ns, rec.Msg.Ns)
+			}
+		})
 	}
 }
 

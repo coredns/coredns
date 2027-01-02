@@ -532,7 +532,13 @@ If only some calls contain the `revert` flag, then the value in the response wil
 
 ## CNAME Field Rewrites
 
-There might be a scenario where you want the `CNAME` target of the response to be rewritten. You can do this by using the `CNAME` field rewrite. Answer records preceding the `CNAME` target are kept unchanged, the `CNAME` target is rewritten, and the subsequent records are replaced with the lookup result of the rewritten `CNAME` target.
+The `cname` rule rewrites the target of a `CNAME` record. For a direct `CNAME` query,
+CoreDNS rewrites the target without looking it up and preserves the response code.
+
+For other query types, CoreDNS keeps the preceding aliases and replaces the records
+after the rewritten alias with the new target's answer. The new lookup supplies the
+authority section and the response code. CoreDNS passes through `NXDOMAIN` and
+`SERVFAIL` and returns `NOERROR` for other codes, including `REFUSED`.
 
 The syntax for the `CNAME` rewrite rule is as follows. The meaning of
 `exact|prefix|suffix|substring|regex` is the same as with the name rewrite rules.
