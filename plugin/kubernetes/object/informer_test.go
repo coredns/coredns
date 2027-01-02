@@ -75,14 +75,39 @@ func TestEndpointSliceLastChangeTriggerTime(t *testing.T) {
 }
 
 func TestMultiClusterEndpointsServiceIndex(t *testing.T) {
-	labels := map[string]string{discovery.LabelServiceName: "derived-svc", mcs.LabelServiceName: "svc"}
+	labels := map[string]string{
+		discovery.LabelServiceName: "derived-svc",
+		mcs.LabelServiceName:       "svc",
+		mcs.LabelSourceCluster:     "east",
+	}
 	obj, err := EndpointSliceToMultiClusterEndpoints(testSlice(nil, labels))
 	if err != nil {
 		t.Fatal(err)
 	}
 	e := obj.(*MultiClusterEndpoints)
+	if e.ClusterId != "east" {
+		t.Errorf("got ClusterId %q, want east", e.ClusterId)
+	}
 	if e.Index != "svc.ns" || e.ServiceIndex != "derived-svc.ns" {
 		t.Errorf("got Index %q, ServiceIndex %q; want svc.ns, derived-svc.ns", e.Index, e.ServiceIndex)
+	}
+}
+
+func BenchmarkEndpointSliceToMultiClusterEndpoints(b *testing.B) {
+	slice := testSlice(nil, map[string]string{
+		discovery.LabelServiceName: "derived-svc",
+		discovery.LabelManagedBy:   "endpointslice-controller.k8s.io",
+		mcs.LabelServiceName:       "svc",
+		mcs.LabelSourceCluster:     "east",
+		"app.kubernetes.io/name":   "web",
+	})
+	b.ReportAllocs()
+	for b.Loop() {
+		// Conversion clears the input, so give it a fresh shallow copy.
+		input := *slice
+		if _, err := EndpointSliceToMultiClusterEndpoints(&input); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 

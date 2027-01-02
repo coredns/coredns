@@ -1,8 +1,6 @@
 package object
 
 import (
-	"maps"
-
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	mcs "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
@@ -24,17 +22,19 @@ func MultiClusterEndpointsKey(name, namespace string) string { return name + "."
 
 // EndpointSliceToMultiClusterEndpoints converts a *discovery.EndpointSlice to a *Endpoints.
 func EndpointSliceToMultiClusterEndpoints(obj meta.Object) (meta.Object, error) {
-	labels := maps.Clone(obj.GetLabels())
+	// EndpointSliceToEndpoints clears the input slice. Save the two labels we need first.
+	labels := obj.GetLabels()
+	clusterID, serviceName := labels[mcs.LabelSourceCluster], labels[mcs.LabelServiceName]
 	ends, err := EndpointSliceToEndpoints(obj)
 	if err != nil {
 		return nil, err
 	}
 	e := &MultiClusterEndpoints{
 		Endpoints: *ends.(*Endpoints),
-		ClusterId: labels[mcs.LabelSourceCluster],
+		ClusterId: clusterID,
 	}
 	e.ServiceIndex = e.Index
-	e.Index = MultiClusterEndpointsKey(labels[mcs.LabelServiceName], ends.GetNamespace())
+	e.Index = MultiClusterEndpointsKey(serviceName, ends.GetNamespace())
 
 	return e, nil
 }
