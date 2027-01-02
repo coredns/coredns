@@ -16,6 +16,7 @@ import (
 	api "k8s.io/api/core/v1"
 	discovery "k8s.io/api/discovery/v1"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	mcs "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
@@ -324,6 +325,64 @@ func createMultiClusterHeadlessSvc(suffix int, mcsClient mcsClientset.Multiclust
 			Type: mcs.Headless,
 		},
 	}, meta.CreateOptions{})
+}
+
+func TestMultiClusterAddDeleteSerial(t *testing.T) {
+	ctx := t.Context()
+	client := fake.NewClientset()
+	mcsClient := mcsClientsetFake.NewSimpleClientset().MulticlusterV1alpha1()
+	controller := newdnsController(ctx, client, mcsClient, dnsControlOpts{
+		multiclusterZones: []string{"clusterset.local."},
+	})
+	go controller.Run()
+	defer controller.Stop()
+
+	waitForSerial := func(event string) {
+		t.Helper()
+		err := wait.PollUntilContextTimeout(ctx, time.Millisecond, 3*time.Second, true, func(context.Context) (bool, error) {
+			return controller.Modified(ModifiedMultiCluster) != 0, nil
+		})
+		if err != nil {
+			t.Fatalf("multicluster serial unchanged after %s: %v", event, err)
+		}
+		if controller.Modified(ModifiedInternal) != 0 {
+			t.Errorf("internal serial changed after %s", event)
+		}
+		// The serial has second precision. Reset it to distinguish consecutive events.
+		controller.multiClusterModified.Store(0)
+	}
+
+	imports := mcsClient.ServiceImports("ns")
+	_, err := imports.Create(ctx, &mcs.ServiceImport{
+		ObjectMeta: meta.ObjectMeta{Name: "svc", Namespace: "ns"},
+		Spec:       mcs.ServiceImportSpec{Type: mcs.Headless},
+	}, meta.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForSerial("adding a ServiceImport")
+
+	slices := client.DiscoveryV1().EndpointSlices("ns")
+	_, err = slices.Create(ctx, &discovery.EndpointSlice{
+		ObjectMeta: meta.ObjectMeta{
+			Name: "svc-1", Namespace: "ns",
+			Labels: map[string]string{mcs.LabelServiceName: "svc", mcs.LabelSourceCluster: "east"},
+		},
+		AddressType: discovery.AddressTypeIPv4,
+		Endpoints:   []discovery.Endpoint{{Addresses: []string{"10.0.0.1"}}},
+	}, meta.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForSerial("adding an EndpointSlice")
+	if err := slices.Delete(ctx, "svc-1", meta.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	waitForSerial("deleting an EndpointSlice")
+	if err := imports.Delete(ctx, "svc", meta.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	waitForSerial("deleting a ServiceImport")
 }
 
 func TestServiceModified(t *testing.T) {
