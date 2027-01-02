@@ -757,6 +757,18 @@ func TestKubernetesParseAPIRateLimiting(t *testing.T) {
 }`, true, "apiserver_qps must be >= 0", 0, 0, 0},
 		{
 			`kubernetes coredns.local {
+	apiserver_qps NaN
+}`, true, `invalid apiserver_qps "NaN": must be a finite number >= 0`, 0, 0, 0},
+		{
+			`kubernetes coredns.local {
+	apiserver_qps +Inf
+}`, true, `invalid apiserver_qps "+Inf": must be a finite number >= 0`, 0, 0, 0},
+		{
+			`kubernetes coredns.local {
+	apiserver_qps -Inf
+}`, true, `invalid apiserver_qps "-Inf": must be a finite number >= 0`, 0, 0, 0},
+		{
+			`kubernetes coredns.local {
 	apiserver_burst -5
 }`, true, "apiserver_burst must be >= 0", 0, 0, 0},
 		{
