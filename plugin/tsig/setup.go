@@ -186,6 +186,9 @@ func parseKeyFile(f io.Reader) (map[string]string, error) {
 			return nil, fmt.Errorf("expected secret for key %q", key)
 		}
 	}
+	if err := s.Err(); err != nil {
+		return nil, err
+	}
 	return secrets, nil
 }
 
